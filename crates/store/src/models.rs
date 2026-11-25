@@ -344,12 +344,26 @@ pub struct AnomalyKindCount {
 }
 
 #[derive(Clone, Debug, FromRow)]
-pub struct AnomalyDailyRow {
-    /// UTC calendar day, `YYYY-MM-DD`.
-    pub day: String,
+pub struct AnomalyStatsRow {
+    pub bucket_start: DateTime<Utc>,
+    pub bucket_end: DateTime<Utc>,
     pub kind: String,
     pub detected: i64,
     pub resolved: i64,
+}
+
+/// One bucket of protocol activity. The three dimensions are `None` unless the
+/// query grouped by them.
+#[derive(Clone, Debug, FromRow)]
+pub struct ActivityStatsRow {
+    pub bucket_start: DateTime<Utc>,
+    pub bucket_end: DateTime<Utc>,
+    pub kind: Option<String>,
+    pub asset_kind: Option<String>,
+    pub type_hash: Option<Vec<u8>>,
+    pub transactions: i64,
+    pub active_addresses: i64,
+    pub unlabelled_bindings: i64,
 }
 
 /// One asset's total across a set of cells, computed on read.

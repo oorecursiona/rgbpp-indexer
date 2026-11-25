@@ -10,6 +10,7 @@ use bigdecimal::BigDecimal;
 use chrono::Utc;
 use rgbpp_store::models::*;
 use rgbpp_store::state::CKB_STREAM;
+use rgbpp_store::timeseries::{ActivityDimension, ActivityStatsQuery, StatsInterval};
 use rgbpp_store::Store;
 use rgbpp_types::asset::AssetKind;
 use rgbpp_types::bitcoin::BtcTxid;
@@ -433,12 +434,40 @@ async fn anomaly_dedup_and_reopen() {
         .is_empty());
     assert_eq!(store.list_anomalies(None, true, 10).await.unwrap().len(), 1);
 
-    // Resolved today: the daily series shows both halves of the finding's life.
-    let daily = store.anomaly_daily_counts(1).await.unwrap();
+    // Resolved today: the series shows both halves of the finding's life.
+    let today = Utc::now()
+        .date_naive()
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc();
+    let (since, until) = (
+        today - chrono::Duration::days(7),
+        today + chrono::Duration::days(1),
+    );
+    let daily = store
+        .anomaly_stats(since, until, StatsInterval::Day)
+        .await
+        .unwrap();
     assert_eq!(daily.len(), 1);
-    assert_eq!(daily[0].day, Utc::now().format("%Y-%m-%d").to_string());
+    assert_eq!(daily[0].bucket_start, today);
+    assert_eq!(daily[0].bucket_end, until);
     assert_eq!(daily[0].kind, "btc_spent_without_ckb");
     assert_eq!((daily[0].detected, daily[0].resolved), (1, 1));
+
+    // As one bucket, the bucket is the range that was asked for.
+    let whole = store
+        .anomaly_stats(since, until, StatsInterval::All)
+        .await
+        .unwrap();
+    assert_eq!(whole.len(), 1);
+    assert_eq!((whole[0].bucket_start, whole[0].bucket_end), (since, until));
+    assert_eq!((whole[0].detected, whole[0].resolved), (1, 1));
+
+    // A range that ends before today sees nothing.
+    assert!(store
+        .anomaly_stats(since, today, StatsInterval::Day)
+        .await
+        .unwrap()
+        .is_empty());
 
     // A finding that comes back reopens rather than staying silently closed.
     let reopened = store
@@ -460,7 +489,10 @@ async fn anomaly_dedup_and_reopen() {
     );
 
     // Reopening clears `resolved_at`, so the finding counts once, as detected.
-    let daily = store.anomaly_daily_counts(30).await.unwrap();
+    let daily = store
+        .anomaly_stats(since, until, StatsInterval::Day)
+        .await
+        .unwrap();
     assert_eq!((daily[0].detected, daily[0].resolved), (1, 0));
 
     store
@@ -1269,4 +1301,375 @@ async fn header_activity_and_prune() {
     assert_eq!(store.prune_blocks_below(102).await.unwrap(), 2);
     assert!(store.get_block(100).await.unwrap().is_none());
     assert!(store.get_block(103).await.unwrap().is_some());
+}
+
+fn at(s: &str) -> chrono::DateTime<Utc> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+/// Five transitions across two weeks and a month boundary:
+///
+/// | when (UTC)        | tx | kind        | consumes        | creates                          |
+/// |-------------------|----|-------------|-----------------|----------------------------------|
+/// | Mon 03-02 10:00   | 1  | issuance    |                 | X for alice                      |
+/// | Mon 03-02 15:00   | 2  | transfer    | alice's X       | X for bob                        |
+/// | Wed 03-04 09:00   | 3  | transfer    | bob's X         | X for alice, Y for nobody known  |
+/// | Tue 03-10 00:30   | 4  | leap_to_ckb | alice's X       | X under a BTC time lock          |
+/// | Wed 04-01 00:00   | 5  | transfer    | the unowned Y   | Y for carol                      |
+async fn seed_activity(store: &Store) {
+    store.init_stream(CKB_STREAM, 100).await.unwrap();
+
+    let spore = |mut cell: NewCell| {
+        cell.type_hash = Some(hash(0xbb));
+        cell.asset_kind = AssetKind::Spore;
+        cell.udt_amount = None;
+        cell
+    };
+    let mut time_locked = rgbpp_cell(4, 0, 0x66, 0, 103);
+    time_locked.lock_kind = LockKind::BtcTime;
+    time_locked.btc_vout = None;
+    time_locked.btc_time_after = Some(6);
+
+    // (block, time, ckb tx, kind, created cells, consumed (ckb tx, output index))
+    let rounds = vec![
+        (
+            100,
+            "2026-03-02T10:00:00Z",
+            1,
+            TransitionKind::Issuance,
+            vec![rgbpp_cell(1, 0, 0x11, 0, 100)],
+            None::<(u8, i32)>,
+        ),
+        (
+            101,
+            "2026-03-02T15:00:00Z",
+            2,
+            TransitionKind::Transfer,
+            vec![rgbpp_cell(2, 0, 0x12, 0, 101)],
+            Some((1, 0)),
+        ),
+        (
+            102,
+            "2026-03-04T09:00:00Z",
+            3,
+            TransitionKind::Transfer,
+            vec![
+                rgbpp_cell(3, 0, 0x13, 0, 102),
+                spore(rgbpp_cell(3, 1, 0x13, 1, 102)),
+            ],
+            Some((2, 0)),
+        ),
+        (
+            103,
+            "2026-03-10T00:30:00Z",
+            4,
+            TransitionKind::LeapToCkb,
+            vec![time_locked],
+            Some((3, 0)),
+        ),
+        (
+            104,
+            "2026-04-01T00:00:00Z",
+            5,
+            TransitionKind::Transfer,
+            vec![spore(rgbpp_cell(5, 0, 0x14, 0, 104))],
+            Some((3, 1)),
+        ),
+    ];
+
+    for (block, time, tx, kind, cells, consumed) in rounds {
+        let mut b = batch(block);
+        b.blocks[0].timestamp = at(time);
+        b.transitions.push(NewTransition {
+            ckb_tx_hash: hash(tx),
+            block_number: block,
+            block_hash: hash(block as u8),
+            tx_index: 0,
+            block_timestamp: Some(at(time)),
+            kind,
+            btc_txid: None,
+            input_cell_count: consumed.is_some() as i32,
+            output_cell_count: cells.len() as i32,
+            expected_commitment: None,
+        });
+        b.cells = cells;
+        if let Some((created_by, output_index)) = consumed {
+            b.spends.push(CellSpend {
+                ckb_tx_hash: hash(created_by),
+                output_index,
+                consumed_block_number: block,
+                consumed_block_hash: hash(block as u8),
+                consumed_tx_hash: hash(tx),
+                consumed_tx_index: 0,
+                consumed_input_index: 0,
+            });
+        }
+        store.apply_batch(&b).await.unwrap();
+    }
+
+    // 0x13:1, the Y cell tx 3 created, is deliberately left without an owner.
+    for (funding, address) in [
+        (0x11, "alice"),
+        (0x12, "bob"),
+        (0x13, "alice"),
+        (0x14, "carol"),
+    ] {
+        store
+            .record_binding_addresses(&txid(funding), &[(0, address.to_string())])
+            .await
+            .unwrap();
+    }
+}
+
+fn activity_query(from: &str, to: &str, interval: StatsInterval) -> ActivityStatsQuery {
+    ActivityStatsQuery {
+        from: at(from),
+        to: at(to),
+        interval,
+        group_by: vec![],
+        kind: None,
+        asset_kind: None,
+        type_hash: None,
+    }
+}
+
+/// `(bucket start, transactions, active addresses, unlabelled bindings)`.
+fn buckets(rows: &[ActivityStatsRow]) -> Vec<(String, i64, i64, i64)> {
+    rows.iter()
+        .map(|r| {
+            (
+                r.bucket_start.format("%m-%d %H:%M").to_string(),
+                r.transactions,
+                r.active_addresses,
+                r.unlabelled_bindings,
+            )
+        })
+        .collect()
+}
+
+fn bucket(start: &str, transactions: i64, active: i64, unlabelled: i64) -> (String, i64, i64, i64) {
+    (start.to_string(), transactions, active, unlabelled)
+}
+
+/// The reason the bucket width is a parameter rather than something a client sums
+/// up: alice and bob are each active on two days of the same week, and a week has
+/// two active addresses, not four.
+#[tokio::test]
+async fn activity_buckets_are_counted_not_summed() {
+    let Some(store) = store_for("activity_buckets").await else {
+        return;
+    };
+    seed_activity(&store).await;
+    let (from, to) = ("2026-03-01T00:00:00Z", "2026-04-02T00:00:00Z");
+
+    let days = store
+        .activity_stats(&activity_query(from, to, StatsInterval::Day))
+        .await
+        .unwrap();
+    assert_eq!(
+        buckets(&days),
+        vec![
+            bucket("03-02 00:00", 2, 2, 0),
+            // Sender and receiver both count; the Y cell has no known owner.
+            bucket("03-04 00:00", 1, 2, 1),
+            // A BTC time lock cell has no Bitcoin owner: neither active nor unlabelled.
+            bucket("03-10 00:00", 1, 1, 0),
+            bucket("04-01 00:00", 1, 1, 1),
+        ],
+        "days with no transitions are absent"
+    );
+    assert_eq!(days[0].bucket_end, at("2026-03-03T00:00:00Z"));
+
+    let weeks = store
+        .activity_stats(&activity_query(from, to, StatsInterval::Week))
+        .await
+        .unwrap();
+    assert_eq!(
+        buckets(&weeks),
+        vec![
+            bucket("03-02 00:00", 3, 2, 1),
+            bucket("03-09 00:00", 1, 1, 0),
+            // A week starts on Monday, wherever the month boundary falls.
+            bucket("03-30 00:00", 1, 1, 1),
+        ]
+    );
+    assert_eq!(weeks[2].bucket_end, at("2026-04-06T00:00:00Z"));
+
+    let months = store
+        .activity_stats(&activity_query(from, to, StatsInterval::Month))
+        .await
+        .unwrap();
+    assert_eq!(
+        buckets(&months),
+        vec![
+            bucket("03-01 00:00", 4, 2, 1),
+            bucket("04-01 00:00", 1, 1, 1)
+        ],
+        "a transition at exactly midnight belongs to the month it opens"
+    );
+    assert_eq!(months[0].bucket_end, at("2026-04-01T00:00:00Z"));
+    assert_eq!(months[1].bucket_end, at("2026-05-01T00:00:00Z"));
+
+    let hours = store
+        .activity_stats(&activity_query(
+            "2026-03-02T00:00:00Z",
+            "2026-03-03T00:00:00Z",
+            StatsInterval::Hour,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        buckets(&hours),
+        vec![
+            bucket("03-02 10:00", 1, 1, 0),
+            bucket("03-02 15:00", 1, 2, 0)
+        ]
+    );
+
+    // One bucket for the whole range: it is the range. The unowned binding is
+    // touched twice — created, then consumed — and is still one binding.
+    let whole = store
+        .activity_stats(&activity_query(from, to, StatsInterval::All))
+        .await
+        .unwrap();
+    assert_eq!(buckets(&whole), vec![bucket("03-01 00:00", 5, 3, 1)]);
+    assert_eq!(whole[0].bucket_end, at(to));
+
+    // `to` is exclusive, and an empty range is an empty series.
+    let march = store
+        .activity_stats(&activity_query(
+            from,
+            "2026-04-01T00:00:00Z",
+            StatsInterval::All,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(buckets(&march), vec![bucket("03-01 00:00", 4, 2, 1)]);
+    assert!(store
+        .activity_stats(&activity_query(
+            "2025-01-01T00:00:00Z",
+            "2025-02-01T00:00:00Z",
+            StatsInterval::Day,
+        ))
+        .await
+        .unwrap()
+        .is_empty());
+
+    // The newest block is where the index stands.
+    assert_eq!(
+        store.indexed_to_timestamp().await.unwrap(),
+        Some(at("2026-04-01T00:00:00Z"))
+    );
+}
+
+#[tokio::test]
+async fn activity_dimensions_and_filters() {
+    let Some(store) = store_for("activity_dimensions").await else {
+        return;
+    };
+    assert_eq!(store.indexed_to_timestamp().await.unwrap(), None);
+    seed_activity(&store).await;
+
+    let whole = |group_by: Vec<ActivityDimension>| {
+        let mut query = activity_query(
+            "2026-03-01T00:00:00Z",
+            "2026-04-02T00:00:00Z",
+            StatsInterval::All,
+        );
+        query.group_by = group_by;
+        query
+    };
+
+    // Ungrouped, every dimension is null.
+    let rows = store.activity_stats(&whole(vec![])).await.unwrap();
+    assert_eq!(
+        (&rows[0].kind, &rows[0].asset_kind, &rows[0].type_hash),
+        (&None, &None, &None)
+    );
+
+    let by_kind: Vec<(Option<String>, i64, i64)> = store
+        .activity_stats(&whole(vec![ActivityDimension::Kind]))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.kind, r.transactions, r.active_addresses))
+        .collect();
+    assert_eq!(
+        by_kind,
+        vec![
+            (Some("issuance".to_string()), 1, 1),
+            (Some("leap_to_ckb".to_string()), 1, 1),
+            (Some("transfer".to_string()), 3, 3),
+        ]
+    );
+
+    // Tx 3 moved both assets, so it is counted under each: 4 + 2 is more than the
+    // 5 transitions there are.
+    let by_asset: Vec<(Option<Vec<u8>>, i64, i64, i64)> = store
+        .activity_stats(&whole(vec![ActivityDimension::TypeHash]))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            (
+                r.type_hash,
+                r.transactions,
+                r.active_addresses,
+                r.unlabelled_bindings,
+            )
+        })
+        .collect();
+    assert_eq!(
+        by_asset,
+        vec![(Some(hash(0xaa)), 4, 2, 0), (Some(hash(0xbb)), 2, 1, 1),]
+    );
+
+    // Two dimensions at once, ordered by the first and then the second.
+    let by_both: Vec<(String, String, i64)> = store
+        .activity_stats(&whole(vec![
+            ActivityDimension::Kind,
+            ActivityDimension::AssetKind,
+        ]))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.kind.unwrap(), r.asset_kind.unwrap(), r.transactions))
+        .collect();
+    assert_eq!(
+        by_both,
+        vec![
+            ("issuance".to_string(), "xudt".to_string(), 1),
+            ("leap_to_ckb".to_string(), "xudt".to_string(), 1),
+            ("transfer".to_string(), "spore".to_string(), 2),
+            ("transfer".to_string(), "xudt".to_string(), 2),
+        ]
+    );
+
+    // Filters narrow the transitions, and with them the addresses.
+    let mut transfers = whole(vec![]);
+    transfers.kind = Some("transfer".to_string());
+    let rows = store.activity_stats(&transfers).await.unwrap();
+    assert_eq!((rows[0].transactions, rows[0].active_addresses), (3, 3));
+
+    let mut spores = whole(vec![]);
+    spores.asset_kind = Some("spore".to_string());
+    let rows = store.activity_stats(&spores).await.unwrap();
+    assert_eq!(
+        (
+            rows[0].transactions,
+            rows[0].active_addresses,
+            rows[0].unlabelled_bindings
+        ),
+        (2, 1, 1),
+        "only carol is known to have held a spore"
+    );
+
+    let mut one_asset = whole(vec![ActivityDimension::Kind]);
+    one_asset.type_hash = Some(hash(0xbb));
+    let rows = store.activity_stats(&one_asset).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind.as_deref(), Some("transfer"));
+    assert_eq!(rows[0].transactions, 2);
 }

@@ -9,12 +9,16 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use rgbpp_indexer::reconcile::{AddressReconcile, OutpointRefresh, TransitionResolution};
 use rgbpp_store::models::{
-    AnomalyDailyRow, AnomalyRow, AssetBalanceRow, AssetRow, CellRow, TransitionRow,
+    ActivityStatsRow, AnomalyRow, AnomalyStatsRow, AssetBalanceRow, AssetRow, CellRow,
+    TransitionRow,
 };
 use rgbpp_store::stats::IndexerCounts;
+use rgbpp_store::timeseries::ActivityDimension;
 use rgbpp_types::state::OutpointSpendStatus;
 use serde::Serialize;
 use utoipa::ToSchema;
+
+use crate::stats::StatsRange;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CkbOutPointDto {
@@ -320,28 +324,131 @@ impl From<AnomalyRow> for AnomalyDto {
     }
 }
 
-/// One kind's findings on one day.
+/// Findings over time. See `GET /v1/anomalies/stats`.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct AnomalyDailyDto {
-    /// UTC calendar day.
-    #[schema(format = Date, example = "2026-01-31")]
-    pub date: String,
+pub struct AnomalyStatsDto {
+    /// Start of the range, inclusive.
+    pub from: DateTime<Utc>,
+    /// End of the range, exclusive.
+    pub to: DateTime<Utc>,
+    #[schema(example = "day")]
+    pub interval: String,
+    /// Oldest bucket first, then by kind.
+    pub series: Vec<AnomalyBucketDto>,
+}
+
+/// One kind's findings in one bucket.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AnomalyBucketDto {
+    pub bucket_start: DateTime<Utc>,
+    pub bucket_end: DateTime<Utc>,
+    /// The range cuts into this bucket, or it has not ended yet.
+    pub partial: bool,
     #[schema(example = "btc_spent_without_ckb")]
     pub kind: String,
-    /// Findings first detected on this day. One that was resolved and later came
-    /// back still counts once, on the day it was first seen.
+    /// Findings first detected in this bucket. One that was resolved and later came
+    /// back still counts once, where it was first seen.
     pub detected: i64,
-    /// Findings resolved on this day and not reopened since.
+    /// Findings resolved in this bucket and not reopened since.
     pub resolved: i64,
 }
 
-impl From<AnomalyDailyRow> for AnomalyDailyDto {
-    fn from(row: AnomalyDailyRow) -> Self {
-        AnomalyDailyDto {
-            date: row.day,
-            kind: row.kind,
-            detected: row.detected,
-            resolved: row.resolved,
+impl AnomalyStatsDto {
+    pub fn build(range: &StatsRange, now: DateTime<Utc>, rows: Vec<AnomalyStatsRow>) -> Self {
+        AnomalyStatsDto {
+            from: range.from,
+            to: range.to,
+            interval: range.interval.as_str().to_string(),
+            series: rows
+                .into_iter()
+                .map(|row| AnomalyBucketDto {
+                    bucket_start: row.bucket_start,
+                    bucket_end: row.bucket_end,
+                    partial: range.is_partial(row.bucket_start, row.bucket_end, Some(now)),
+                    kind: row.kind,
+                    detected: row.detected,
+                    resolved: row.resolved,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Protocol activity over time. See `GET /v1/rgbpp/stats/activity`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActivityStatsDto {
+    /// Start of the range, inclusive.
+    pub from: DateTime<Utc>,
+    /// End of the range, exclusive.
+    pub to: DateTime<Utc>,
+    #[schema(example = "day")]
+    pub interval: String,
+    /// The dimensions each bucket is broken down by; empty for none.
+    pub group_by: Vec<String>,
+    /// Timestamp of the newest CKB block the index has reached. A bucket ending
+    /// after this is not complete yet. `null` before anything is indexed.
+    pub indexed_to: Option<DateTime<Utc>>,
+    /// Oldest bucket first, then by group.
+    pub series: Vec<ActivityBucketDto>,
+}
+
+/// Which slice of a bucket an entry is. A dimension that was not grouped by is
+/// `null`; so is `type_hash` for cells that carry no type script.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActivityGroupDto {
+    #[schema(example = "transfer")]
+    pub kind: Option<String>,
+    #[schema(example = "xudt")]
+    pub asset_kind: Option<String>,
+    /// `0x`-prefixed.
+    pub type_hash: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActivityBucketDto {
+    pub bucket_start: DateTime<Utc>,
+    pub bucket_end: DateTime<Utc>,
+    /// The range cuts into this bucket, or the index has not reached its end.
+    pub partial: bool,
+    pub group: ActivityGroupDto,
+    /// RGB++ state transitions.
+    pub transactions: i64,
+    /// Distinct Bitcoin addresses that owned a cell one of those transitions created
+    /// or consumed. A lower bound while `unlabelled_bindings` is not zero.
+    pub active_addresses: i64,
+    /// RGB++ bindings touched in this bucket whose owning address is not known yet.
+    pub unlabelled_bindings: i64,
+}
+
+impl ActivityStatsDto {
+    pub fn build(
+        range: &StatsRange,
+        group_by: &[ActivityDimension],
+        indexed_to: Option<DateTime<Utc>>,
+        rows: Vec<ActivityStatsRow>,
+    ) -> Self {
+        ActivityStatsDto {
+            from: range.from,
+            to: range.to,
+            interval: range.interval.as_str().to_string(),
+            group_by: group_by.iter().map(|d| d.as_str().to_string()).collect(),
+            indexed_to,
+            series: rows
+                .into_iter()
+                .map(|row| ActivityBucketDto {
+                    bucket_start: row.bucket_start,
+                    bucket_end: row.bucket_end,
+                    partial: range.is_partial(row.bucket_start, row.bucket_end, indexed_to),
+                    group: ActivityGroupDto {
+                        kind: row.kind,
+                        asset_kind: row.asset_kind,
+                        type_hash: row.type_hash.as_deref().map(hex0x),
+                    },
+                    transactions: row.transactions,
+                    active_addresses: row.active_addresses,
+                    unlabelled_bindings: row.unlabelled_bindings,
+                })
+                .collect(),
         }
     }
 }

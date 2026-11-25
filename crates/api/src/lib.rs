@@ -13,6 +13,7 @@ pub mod error;
 pub mod extract;
 pub mod handlers;
 pub mod metrics;
+pub mod stats;
 
 use std::net::SocketAddr;
 
@@ -60,6 +61,7 @@ impl AppState {
         (name = "cells", description = "RGB++ cells by their Bitcoin or CKB location"),
         (name = "transactions", description = "RGB++ state transitions and cross-chain status"),
         (name = "assets", description = "Distinct assets in the index"),
+        (name = "stats", description = "Protocol activity over time"),
         (name = "ops", description = "Health, index status, and operational controls"),
     )
 )]
@@ -89,7 +91,8 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(handlers::transition_by_ckb_tx))
         .routes(routes!(handlers::refresh_outpoints))
         .routes(routes!(handlers::anomalies))
-        .routes(routes!(handlers::anomalies_daily));
+        .routes(routes!(stats::anomaly_stats))
+        .routes(routes!(stats::activity_stats));
     require_every_response_field(router.get_openapi_mut());
     router
 }
@@ -223,7 +226,7 @@ mod tests {
     fn every_operation_is_documented() {
         let spec = serde_json::to_value(openapi()).unwrap();
         let paths = spec["paths"].as_object().unwrap();
-        assert_eq!(paths.len(), 18);
+        assert_eq!(paths.len(), 19);
 
         for (path, item) in paths {
             for (method, op) in item.as_object().unwrap() {
@@ -271,6 +274,7 @@ mod tests {
         for (file, src) in [
             ("dto.rs", include_str!("dto.rs")),
             ("handlers.rs", include_str!("handlers.rs")),
+            ("stats.rs", include_str!("stats.rs")),
         ] {
             assert!(
                 !src.contains("skip_serializing"),

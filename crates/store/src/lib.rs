@@ -14,6 +14,7 @@ pub mod models;
 pub mod queue;
 pub mod state;
 pub mod stats;
+pub mod timeseries;
 pub mod transitions;
 
 pub use error::{Result, StoreError};

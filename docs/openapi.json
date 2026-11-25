@@ -136,23 +136,40 @@
         }
       }
     },
-    "/v1/anomalies/daily": {
+    "/v1/anomalies/stats": {
       "get": {
         "tags": [
           "ops"
         ],
-        "summary": "Findings first detected, and findings resolved, per UTC day and kind.",
-        "description": "Newest day first. A day on which nothing happened for a kind has no entry, so an\nempty list means a quiet window, not a missing one.",
-        "operationId": "anomalies_daily",
+        "summary": "Findings first detected, and findings resolved, over time and by kind.",
+        "description": "A finding that was resolved and later came back counts once, in the bucket it was\nfirst detected. Buckets in which nothing happened for a kind are absent, so an\nempty series means a quiet range, not a missing one.",
+        "operationId": "anomaly_stats",
         "parameters": [
           {
-            "name": "days",
+            "name": "from",
             "in": "query",
-            "description": "How many UTC days to cover, counting today. Defaults to 30, clamped to 1–366.",
+            "description": "Start of the range, inclusive. An RFC 3339 time (`2026-01-31T00:00:00Z`) or\na date (`2026-01-31`, midnight UTC). Defaults to the start of the UTC day 30\ndays before `to`.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int32"
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End of the range, exclusive. Same forms as `from`. Defaults to now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "interval",
+            "in": "query",
+            "description": "Bucket width: `hour`, `day` (the default), `week` (from Monday), `month`, or\n`all` for the whole range as one bucket. Buckets are UTC.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -162,16 +179,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AnomalyDailyDto"
-                  }
+                  "$ref": "#/components/schemas/AnomalyStatsDto"
                 }
               }
             }
           },
           "400": {
-            "description": "Malformed parameter",
+            "description": "Malformed parameter, or a range spanning too many buckets",
             "content": {
               "application/json": {
                 "schema": {
@@ -885,6 +899,113 @@
         }
       }
     },
+    "/v1/rgbpp/stats/activity": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "RGB++ transactions and active addresses over time.",
+        "description": "`transactions` counts RGB++ state transitions. `active_addresses` counts distinct\nBitcoin addresses that owned a cell one of those transitions created or consumed,\nso senders and receivers both count. It is a lower bound until the address\nbackfill has caught up: `unlabelled_bindings` is how many bindings in the bucket\nhave no known owner yet.\n\nDistinct counts do not add up across buckets — ask for the interval you want\nrather than summing a finer one. Grouping or filtering by `asset_kind` or\n`type_hash` counts a transition once per asset it touched, so those groups can\nadd up to more than the ungrouped total.\n\nBuckets with no transitions are absent. A bucket is `partial` when the range cuts\ninto it or when it ends after `indexed_to`, the newest block the index has\nreached.",
+        "operationId": "activity_stats",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start of the range, inclusive. An RFC 3339 time (`2026-01-31T00:00:00Z`) or\na date (`2026-01-31`, midnight UTC). Defaults to the start of the UTC day 30\ndays before `to`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End of the range, exclusive. Same forms as `from`. Defaults to now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "interval",
+            "in": "query",
+            "description": "Bucket width: `hour`, `day` (the default), `week` (from Monday), `month`, or\n`all` for the whole range as one bucket. Buckets are UTC.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group_by",
+            "in": "query",
+            "description": "Break each bucket down by any of `kind`, `asset_kind`, `type_hash`,\ncomma-separated.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only transitions of this kind: `issuance`, `transfer`, `leap_to_ckb`,\n`btc_time_unlock` or `exit`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "asset_kind",
+            "in": "query",
+            "description": "Only transitions touching cells of this asset kind, such as `xudt` or `spore`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "type_hash",
+            "in": "query",
+            "description": "Only transitions touching this asset. Type script hash, `0x`-prefixed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityStatsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed parameter, or a range spanning too many buckets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/rgbpp/transactions/{txid}": {
       "get": {
         "tags": [
@@ -1167,6 +1288,50 @@
           }
         }
       },
+      "ActivityBucketDto": {
+        "type": "object",
+        "required": [
+          "active_addresses",
+          "bucket_end",
+          "bucket_start",
+          "group",
+          "partial",
+          "transactions",
+          "unlabelled_bindings"
+        ],
+        "properties": {
+          "active_addresses": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct Bitcoin addresses that owned a cell one of those transitions created\nor consumed. A lower bound while `unlabelled_bindings` is not zero."
+          },
+          "bucket_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "bucket_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "group": {
+            "$ref": "#/components/schemas/ActivityGroupDto"
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "The range cuts into this bucket, or the index has not reached its end."
+          },
+          "transactions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "RGB++ state transitions."
+          },
+          "unlabelled_bindings": {
+            "type": "integer",
+            "format": "int64",
+            "description": "RGB++ bindings touched in this bucket whose owning address is not known yet."
+          }
+        }
+      },
       "ActivityCellDto": {
         "type": "object",
         "description": "A cell an address gained or lost.",
@@ -1295,6 +1460,88 @@
           }
         }
       },
+      "ActivityGroupDto": {
+        "type": "object",
+        "description": "Which slice of a bucket an entry is. A dimension that was not grouped by is\n`null`; so is `type_hash` for cells that carry no type script.",
+        "required": [
+          "asset_kind",
+          "kind",
+          "type_hash"
+        ],
+        "properties": {
+          "asset_kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "xudt"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "transfer"
+          },
+          "type_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`0x`-prefixed."
+          }
+        }
+      },
+      "ActivityStatsDto": {
+        "type": "object",
+        "description": "Protocol activity over time. See `GET /v1/rgbpp/stats/activity`.",
+        "required": [
+          "from",
+          "group_by",
+          "indexed_to",
+          "interval",
+          "series",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start of the range, inclusive."
+          },
+          "group_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The dimensions each bucket is broken down by; empty for none."
+          },
+          "indexed_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Timestamp of the newest CKB block the index has reached. A bucket ending\nafter this is not complete yet. `null` before anything is indexed."
+          },
+          "interval": {
+            "type": "string",
+            "example": "day"
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityBucketDto"
+            },
+            "description": "Oldest bucket first, then by group."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of the range, exclusive."
+          }
+        }
+      },
       "AddressActivityDto": {
         "type": "object",
         "required": [
@@ -1398,35 +1645,43 @@
           }
         }
       },
-      "AnomalyDailyDto": {
+      "AnomalyBucketDto": {
         "type": "object",
-        "description": "One kind's findings on one day.",
+        "description": "One kind's findings in one bucket.",
         "required": [
-          "date",
+          "bucket_end",
+          "bucket_start",
           "detected",
           "kind",
+          "partial",
           "resolved"
         ],
         "properties": {
-          "date": {
+          "bucket_end": {
             "type": "string",
-            "format": "date",
-            "description": "UTC calendar day.",
-            "example": "2026-01-31"
+            "format": "date-time"
+          },
+          "bucket_start": {
+            "type": "string",
+            "format": "date-time"
           },
           "detected": {
             "type": "integer",
             "format": "int64",
-            "description": "Findings first detected on this day. One that was resolved and later came\nback still counts once, on the day it was first seen."
+            "description": "Findings first detected in this bucket. One that was resolved and later came\nback still counts once, where it was first seen."
           },
           "kind": {
             "type": "string",
             "example": "btc_spent_without_ckb"
           },
+          "partial": {
+            "type": "boolean",
+            "description": "The range cuts into this bucket, or it has not ended yet."
+          },
           "resolved": {
             "type": "integer",
             "format": "int64",
-            "description": "Findings resolved on this day and not reopened since."
+            "description": "Findings resolved in this bucket and not reopened since."
           }
         }
       },
@@ -1487,6 +1742,39 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "AnomalyStatsDto": {
+        "type": "object",
+        "description": "Findings over time. See `GET /v1/anomalies/stats`.",
+        "required": [
+          "from",
+          "interval",
+          "series",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start of the range, inclusive."
+          },
+          "interval": {
+            "type": "string",
+            "example": "day"
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnomalyBucketDto"
+            },
+            "description": "Oldest bucket first, then by kind."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of the range, exclusive."
           }
         }
       },
@@ -2646,6 +2934,10 @@
     {
       "name": "assets",
       "description": "Distinct assets in the index"
+    },
+    {
+      "name": "stats",
+      "description": "Protocol activity over time"
     },
     {
       "name": "ops",

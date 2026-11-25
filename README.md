@@ -114,8 +114,9 @@ A finding only helps if something is watching for it. Three ways in, all derived
 read from `rgbpp_anomalies`:
 
 - `GET /v1/anomalies` — the findings themselves.
-- `GET /v1/anomalies/daily` — how many were first detected, and how many resolved,
-  per UTC day and kind.
+- `GET /v1/anomalies/stats` — how many were first detected, and how many resolved,
+  per bucket and kind. Takes the same `from` / `to` / `interval` as the activity
+  series below.
 - `GET /metrics` — Prometheus text format: index progress, cell counts, and
   `rgbpp_indexer_anomalies{kind,state}`. Every kind is reported, at zero when it has
   no findings, so an alert has a series to watch from the first scrape.
@@ -141,6 +142,42 @@ time() - rgbpp_indexer_last_sweep_completed_timestamp_seconds > 2 * 86400
 Transitions labelled `missing` before `missing_commitment` existed are not revisited
 by the verifier; `scripts/backfill-missing-commitment-anomalies.sql` raises findings
 for them.
+
+## Protocol activity
+
+`GET /v1/rgbpp/stats/activity` answers "how busy is the protocol": RGB++
+transactions and active Bitcoin addresses, bucketed over a range. It is computed from
+the fact tables on every request and meant for reports and scheduled jobs.
+
+```
+/v1/rgbpp/stats/activity?from=2026-03-01&to=2026-04-01&interval=week&group_by=kind
+```
+
+| Parameter | Values |
+|---|---|
+| `from`, `to` | RFC 3339 time or a date (midnight UTC); `[from, to)`. Default: the last 30 days. |
+| `interval` | `hour`, `day` (default), `week` (from Monday), `month`, `all` (one bucket). UTC. |
+| `group_by` | any of `kind`, `asset_kind`, `type_hash`, comma-separated |
+| `kind`, `asset_kind`, `type_hash` | filters |
+
+Four things about reading the numbers:
+
+- **The bucket width is yours to choose because distinct counts do not add up.** An
+  address active on two days of a week is one weekly active address, so a week
+  cannot be built by summing days. Ask for the interval you want.
+- **An address is active if it sent or received.** It owned a cell that a transition
+  in the bucket created or consumed. Ownership comes from the address backfill, so
+  the count is a lower bound until that catches up; `unlabelled_bindings` says how
+  many bindings in the bucket have no known owner.
+- **Asset groups can add up to more than the total.** A transition that moves two
+  assets is counted under each when grouping or filtering by `asset_kind` or
+  `type_hash`.
+- **Check `partial` before recording a bucket.** It is set when the range cuts into
+  the bucket or when the bucket ends after `indexed_to`, the newest block the index
+  has reached — so a job reading "yesterday" can tell an unfinished day from a quiet
+  one. Buckets with no transitions are absent from the series.
+
+A request may span at most 10,000 buckets; there is no other limit and no cache.
 
 ## Swapping the Bitcoin data source
 
@@ -333,7 +370,8 @@ The knobs that matter most:
 | `POST /v1/rgbpp/transitions:batch` | `{"ckb_tx_hashes": [...]}` → `transitions[i]` or `null` |
 | `POST /v1/rgbpp/refresh` | `{"outpoints": ["txid:vout"], "synchronous": true}` |
 | `GET /v1/anomalies` | `?kind=`, `?include_resolved=true` |
-| `GET /v1/anomalies/daily` | detected and resolved per UTC day and kind; `?days=` (default 30) |
+| `GET /v1/anomalies/stats` | detected and resolved per bucket and kind; `?from=`, `?to=`, `?interval=` |
+| `GET /v1/rgbpp/stats/activity` | transactions and active addresses per bucket; `?from=`, `?to=`, `?interval=`, `?group_by=`, filters |
 | `GET /metrics` | Prometheus text format; not in the OpenAPI spec |
 
 `/v1/rgbpp/assets` deliberately carries no `symbol` and no `decimals`. An asset's

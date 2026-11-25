@@ -8,7 +8,7 @@ use rgbpp_types::state::AnomalyKind;
 use sqlx::Postgres;
 
 use crate::error::Result;
-use crate::models::{AnomalyDailyRow, AnomalyKindCount, AnomalyRow};
+use crate::models::{AnomalyKindCount, AnomalyRow};
 use crate::Store;
 
 const ANOMALY_COLUMNS: &str = "id, kind, dedup_key, btc_txid, btc_vout, ckb_tx_hash, \
@@ -126,42 +126,6 @@ impl Store {
               GROUP BY kind
               ORDER BY kind",
         )
-        .fetch_all(self.pool())
-        .await?)
-    }
-
-    /// Findings first detected, and findings resolved, per UTC day and kind over the
-    /// last `days` days including today. Newest day first; a day on which nothing
-    /// happened for a kind has no row.
-    ///
-    /// Derived from the two timestamps every finding already carries, like every
-    /// other aggregate here. A finding that was resolved and later reopened keeps its
-    /// original `detected_at` and loses its `resolved_at`, so it counts once, on the
-    /// day it was first seen.
-    pub async fn anomaly_daily_counts(&self, days: i32) -> Result<Vec<AnomalyDailyRow>> {
-        Ok(sqlx::query_as::<Postgres, AnomalyDailyRow>(
-            "WITH bounds AS (
-                SELECT ((now() AT TIME ZONE 'UTC')::date - ($1::int - 1))::timestamp
-                         AT TIME ZONE 'UTC' AS since
-             ), events AS (
-                SELECT (detected_at AT TIME ZONE 'UTC')::date AS day, kind,
-                       1 AS detected, 0 AS resolved
-                  FROM rgbpp_anomalies, bounds
-                 WHERE detected_at >= bounds.since
-                UNION ALL
-                SELECT (resolved_at AT TIME ZONE 'UTC')::date, kind, 0, 1
-                  FROM rgbpp_anomalies, bounds
-                 WHERE resolved_at >= bounds.since
-             )
-             SELECT to_char(day, 'YYYY-MM-DD') AS day,
-                    kind,
-                    SUM(detected)::bigint      AS detected,
-                    SUM(resolved)::bigint      AS resolved
-               FROM events
-              GROUP BY events.day, kind
-              ORDER BY events.day DESC, kind",
-        )
-        .bind(days)
         .fetch_all(self.pool())
         .await?)
     }

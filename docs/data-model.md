@@ -89,7 +89,7 @@ cells it is supposed to track.
 - `rgbpp_anomalies` — deduplicated on a caller-supplied `dedup_key`, so a detector
   re-flagging the same problem updates one row. A finding that reappears after being
   resolved is reopened rather than silently ignored. `detected_at` and `resolved_at`
-  are all the daily series and `/metrics` are derived from; nothing is counted
+  are all the time series and `/metrics` are derived from; nothing is counted
   separately.
 - `sweep_runs` — audit trail for the daily sweep.
 - `ckb_reorgs`, `btc_blocks` — **reserved**. Nothing writes to them in this version;

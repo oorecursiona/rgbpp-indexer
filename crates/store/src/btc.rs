@@ -93,20 +93,56 @@ impl Store {
 
     /// Bound outpoints observed as spent on Bitcoin whose CKB transition has not
     /// been indexed — the pending window, and the seed list for misspend detection.
-    pub async fn pending_ckb_outpoints(&self, limit: i64) -> Result<Vec<ObservationRow>> {
+    ///
+    /// Paged in outpoint order, one row per outpoint however many cells it carries.
+    /// A misspent binding stays in this set for good — no CKB transaction will ever
+    /// consume its cell — so the set only grows, and a single capped read would
+    /// eventually stop reaching the newest entries.
+    pub async fn pending_ckb_outpoints_after(
+        &self,
+        after_txid: Option<&[u8]>,
+        after_vout: i32,
+        limit: i64,
+    ) -> Result<Vec<ObservationRow>> {
         let sql = "SELECT o.txid, o.vout, o.status, o.spender_txid, o.spent_height,
                           o.address, o.source, o.observed_at, o.invalidated_at
                      FROM btc_outpoints o
-                     JOIN rgbpp_cells c ON c.btc_txid = o.txid AND c.btc_vout = o.vout
-                    WHERE c.consumed_block_number IS NULL
-                      AND o.invalidated_at IS NULL
+                    WHERE o.invalidated_at IS NULL
                       AND o.status IN ('spent_unconfirmed', 'spent_confirmed')
-                    ORDER BY o.observed_at
-                    LIMIT $1";
+                      AND EXISTS (
+                            SELECT 1 FROM rgbpp_cells c
+                             WHERE c.btc_txid = o.txid AND c.btc_vout = o.vout
+                               AND c.consumed_block_number IS NULL
+                      )
+                      AND ($1::bytea IS NULL OR (o.txid, o.vout) > ($1::bytea, $2::int))
+                    ORDER BY o.txid, o.vout
+                    LIMIT $3";
         Ok(sqlx::query_as::<Postgres, ObservationRow>(sql)
+            .bind(after_txid)
+            .bind(after_vout)
             .bind(limit)
             .fetch_all(self.pool())
             .await?)
+    }
+
+    /// The commitment of a cached Bitcoin transaction, if the cache holds it as
+    /// confirmed.
+    ///
+    /// `None` means "not usable from cache" — unknown, unconfirmed, or invalidated —
+    /// and the caller should ask the data source. `Some(None)` is a real answer: the
+    /// transaction is confirmed and publishes no commitment.
+    pub async fn confirmed_btc_tx_commitment(
+        &self,
+        txid: &[u8],
+    ) -> Result<Option<Option<Vec<u8>>>> {
+        let row: Option<(Option<Vec<u8>>,)> = sqlx::query_as(
+            "SELECT commitment FROM btc_txs
+              WHERE txid = $1 AND block_height IS NOT NULL AND invalidated_at IS NULL",
+        )
+        .bind(txid)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row.map(|(commitment,)| commitment))
     }
 
     // --- Bitcoin transactions ------------------------------------------------

@@ -117,8 +117,27 @@ impl CommitmentVerifier {
 
             let observed = btc_tx.commitment();
             let status = match (transition.expected_commitment.as_deref(), observed) {
-                (_, None) => {
+                (expected, None) => {
                     report.missing_commitment += 1;
+                    if commitment_is_mandatory(&transition.kind) {
+                        warn!(
+                            ckb_tx = %hex::encode(&transition.ckb_tx_hash),
+                            btc_tx = %txid,
+                            kind = %transition.kind,
+                            "bitcoin transaction publishes no commitment"
+                        );
+                        self.record(
+                            AnomalyKind::MissingCommitment,
+                            &transition.ckb_tx_hash,
+                            Some(btc_txid),
+                            serde_json::json!({
+                                "expected": expected.map(hex::encode),
+                                "btc_txid": txid.to_hex(),
+                                "transition_kind": transition.kind,
+                            }),
+                        )
+                        .await?;
+                    }
                     CommitmentStatus::Missing
                 }
                 (Some(expected), Some(observed)) if expected == observed => {
@@ -163,6 +182,9 @@ impl CommitmentVerifier {
         Ok(report)
     }
 
+    /// Record a finding against a CKB transition. These are never resolved by the
+    /// indexer: a transition is verified once, and nothing later can make two
+    /// commitments agree.
     async fn record(
         &self,
         kind: AnomalyKind,
@@ -182,5 +204,43 @@ impl CommitmentVerifier {
             )
             .await?;
         Ok(())
+    }
+}
+
+/// Whether a transition of this kind cannot exist without a Bitcoin commitment.
+///
+/// Consuming an RGB++ lock cell requires the spending Bitcoin transaction to commit
+/// to the CKB transaction, so a transfer or a leap whose Bitcoin transaction carries
+/// no commitment contradicts what the lock script already enforced — worth a human.
+///
+/// A BTC time unlock is different: the time lock checks confirmations, not a
+/// commitment. When such a transaction also creates RGB++ cells, the Bitcoin txid
+/// read from them is a pre-existing UTXO's, exactly as in issuance, and its having
+/// no commitment is expected. That case keeps the `missing` label and raises
+/// nothing.
+fn commitment_is_mandatory(kind: &str) -> bool {
+    matches!(
+        TransitionKind::from_str_opt(kind),
+        Some(TransitionKind::Transfer | TransitionKind::LeapToCkb | TransitionKind::Exit)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_rgbpp_spends_require_a_commitment() {
+        for kind in [
+            TransitionKind::Transfer,
+            TransitionKind::LeapToCkb,
+            TransitionKind::Exit,
+        ] {
+            assert!(commitment_is_mandatory(kind.as_str()), "{kind:?}");
+        }
+        for kind in [TransitionKind::Issuance, TransitionKind::BtcTimeUnlock] {
+            assert!(!commitment_is_mandatory(kind.as_str()), "{kind:?}");
+        }
+        assert!(!commitment_is_mandatory("something-new"));
     }
 }

@@ -148,15 +148,30 @@ pub enum AnomalyKind {
     UnknownBtcTx,
     /// The bound UTXO was spent by a transaction that carries no RGB++ commitment.
     NoCommitmentInSpender,
+    /// A CKB transition that consumed RGB++ cells names a Bitcoin transaction that
+    /// exists but publishes no commitment at all. The RGB++ lock would not have
+    /// unlocked without one, so either the data source returned a different
+    /// transaction or the commitment is in a form this indexer does not read.
+    MissingCommitment,
 }
 
 impl AnomalyKind {
+    /// Every kind, so a report can say "zero" instead of saying nothing.
+    pub const ALL: [AnomalyKind; 5] = [
+        AnomalyKind::BtcSpentWithoutCkb,
+        AnomalyKind::NoCommitmentInSpender,
+        AnomalyKind::CommitmentMismatch,
+        AnomalyKind::MissingCommitment,
+        AnomalyKind::UnknownBtcTx,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             AnomalyKind::BtcSpentWithoutCkb => "btc_spent_without_ckb",
             AnomalyKind::CommitmentMismatch => "commitment_mismatch",
             AnomalyKind::UnknownBtcTx => "unknown_btc_tx",
             AnomalyKind::NoCommitmentInSpender => "no_commitment_in_spender",
+            AnomalyKind::MissingCommitment => "missing_commitment",
         }
     }
 }

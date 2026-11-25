@@ -120,6 +120,10 @@ misspend_grace_confirmations = 6
 # indexed yet" are indistinguishable otherwise. Detection is skipped while the
 # scanner is further behind its target than this.
 require_synced_within_blocks = 1_000
+# Misspend detection also runs on its own between sweeps, over spends already
+# observed, so a finding is raised soon after its grace period runs out instead of
+# at the next sweep. It makes no Bitcoin requests for confirmed spends. 0 disables.
+misspend_check_interval_secs = 600
 
 [verify]
 # Cross-check the commitment computed from each CKB transaction against the one

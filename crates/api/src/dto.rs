@@ -8,7 +8,9 @@
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, Utc};
 use rgbpp_indexer::reconcile::{AddressReconcile, OutpointRefresh, TransitionResolution};
-use rgbpp_store::models::{AnomalyRow, AssetBalanceRow, AssetRow, CellRow, TransitionRow};
+use rgbpp_store::models::{
+    AnomalyDailyRow, AnomalyRow, AssetBalanceRow, AssetRow, CellRow, TransitionRow,
+};
 use rgbpp_store::stats::IndexerCounts;
 use rgbpp_types::state::OutpointSpendStatus;
 use serde::Serialize;
@@ -314,6 +316,32 @@ impl From<AnomalyRow> for AnomalyDto {
             detected_at: row.detected_at,
             last_seen_at: row.last_seen_at,
             resolved_at: row.resolved_at,
+        }
+    }
+}
+
+/// One kind's findings on one day.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AnomalyDailyDto {
+    /// UTC calendar day.
+    #[schema(format = Date, example = "2026-01-31")]
+    pub date: String,
+    #[schema(example = "btc_spent_without_ckb")]
+    pub kind: String,
+    /// Findings first detected on this day. One that was resolved and later came
+    /// back still counts once, on the day it was first seen.
+    pub detected: i64,
+    /// Findings resolved on this day and not reopened since.
+    pub resolved: i64,
+}
+
+impl From<AnomalyDailyRow> for AnomalyDailyDto {
+    fn from(row: AnomalyDailyRow) -> Self {
+        AnomalyDailyDto {
+            date: row.day,
+            kind: row.kind,
+            detected: row.detected,
+            resolved: row.resolved,
         }
     }
 }

@@ -86,9 +86,11 @@ cells it is supposed to track.
   backoff applied *at claim time* so a worker that dies mid-request does not leave an
   item spinning. Centralising the drain keeps an API traffic burst from becoming a
   burst at the Bitcoin data source.
-- `rgbpp_anomalies` — deduplicated on a caller-supplied `dedup_key`, so a daily sweep
-  re-detecting the same problem updates one row. A finding that reappears after being
-  resolved is reopened rather than silently ignored.
+- `rgbpp_anomalies` — deduplicated on a caller-supplied `dedup_key`, so a detector
+  re-flagging the same problem updates one row. A finding that reappears after being
+  resolved is reopened rather than silently ignored. `detected_at` and `resolved_at`
+  are all the daily series and `/metrics` are derived from; nothing is counted
+  separately.
 - `sweep_runs` — audit trail for the daily sweep.
 - `ckb_reorgs`, `btc_blocks` — **reserved**. Nothing writes to them in this version;
   they exist so that adding reorg handling is a code change rather than a migration on

@@ -68,13 +68,13 @@
         "tags": [
           "ops"
         ],
-        "summary": "Findings that need a human: Bitcoin spends with no CKB transition, and\ncommitments that do not match.",
+        "summary": "Findings that need a human: Bitcoin spends with no CKB transition, and\ncommitments that are missing or do not match.",
         "operationId": "anomalies",
         "parameters": [
           {
             "name": "kind",
             "in": "query",
-            "description": "`btc_spent_without_ckb`, `no_commitment_in_spender`, `commitment_mismatch` or\n`unknown_btc_tx`. Absent for all.",
+            "description": "`btc_spent_without_ckb`, `no_commitment_in_spender`, `commitment_mismatch`,\n`missing_commitment` or `unknown_btc_tx`. Absent for all.",
             "required": false,
             "schema": {
               "type": "string"
@@ -108,6 +108,63 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/AnomalyDto"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed parameter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/anomalies/daily": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "Findings first detected, and findings resolved, per UTC day and kind.",
+        "description": "Newest day first. A day on which nothing happened for a kind has no entry, so an\nempty list means a quiet window, not a missing one.",
+        "operationId": "anomalies_daily",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "description": "How many UTC days to cover, counting today. Defaults to 30, clamped to 1–366.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnomalyDailyDto"
                   }
                 }
               }
@@ -1338,6 +1395,38 @@
             "type": "integer",
             "description": "Outpoints currently unspent according to the Bitcoin data source.",
             "minimum": 0
+          }
+        }
+      },
+      "AnomalyDailyDto": {
+        "type": "object",
+        "description": "One kind's findings on one day.",
+        "required": [
+          "date",
+          "detected",
+          "kind",
+          "resolved"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "description": "UTC calendar day.",
+            "example": "2026-01-31"
+          },
+          "detected": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Findings first detected on this day. One that was resolved and later came\nback still counts once, on the day it was first seen."
+          },
+          "kind": {
+            "type": "string",
+            "example": "btc_spent_without_ckb"
+          },
+          "resolved": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Findings resolved on this day and not reopened since."
           }
         }
       },

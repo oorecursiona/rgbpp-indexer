@@ -70,13 +70,20 @@ pub struct BalanceQuery {
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AnomalyQuery {
-    /// `btc_spent_without_ckb`, `no_commitment_in_spender`, `commitment_mismatch` or
-    /// `unknown_btc_tx`. Absent for all.
+    /// `btc_spent_without_ckb`, `no_commitment_in_spender`, `commitment_mismatch`,
+    /// `missing_commitment` or `unknown_btc_tx`. Absent for all.
     pub kind: Option<String>,
     #[serde(default)]
     pub include_resolved: bool,
     /// Page size, clamped to the configured maximum.
     pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AnomalyDailyQuery {
+    /// How many UTC days to cover, counting today. Defaults to 30, clamped to 1–366.
+    pub days: Option<i32>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -714,7 +721,7 @@ pub async fn activity_by_btc_address(
 }
 
 /// Findings that need a human: Bitcoin spends with no CKB transition, and
-/// commitments that do not match.
+/// commitments that are missing or do not match.
 #[utoipa::path(get, path = "/v1/anomalies", tag = "ops",
     params(AnomalyQuery),
     responses((status = 200, body = Vec<AnomalyDto>), (status = 400, description = "Malformed parameter", body = ErrorResponse), (status = 500, description = "Internal error", body = ErrorResponse)))]
@@ -729,6 +736,22 @@ pub async fn anomalies(
         .list_anomalies(query.kind.as_deref(), query.include_resolved, limit)
         .await?;
     Ok(Json(rows.into_iter().map(AnomalyDto::from).collect()))
+}
+
+/// Findings first detected, and findings resolved, per UTC day and kind.
+///
+/// Newest day first. A day on which nothing happened for a kind has no entry, so an
+/// empty list means a quiet window, not a missing one.
+#[utoipa::path(get, path = "/v1/anomalies/daily", tag = "ops",
+    params(AnomalyDailyQuery),
+    responses((status = 200, body = Vec<AnomalyDailyDto>), (status = 400, description = "Malformed parameter", body = ErrorResponse), (status = 500, description = "Internal error", body = ErrorResponse)))]
+pub async fn anomalies_daily(
+    State(state): State<AppState>,
+    Query(query): Query<AnomalyDailyQuery>,
+) -> ApiResult<Json<Vec<AnomalyDailyDto>>> {
+    let days = query.days.unwrap_or(30).clamp(1, 366);
+    let rows = state.engine.store.anomaly_daily_counts(days).await?;
+    Ok(Json(rows.into_iter().map(AnomalyDailyDto::from).collect()))
 }
 
 /// Refuse anything that is not an address on this index's network.

@@ -92,6 +92,22 @@ Detection is skipped while the CKB index is far behind its target: "no transitio
 exists" and "not indexed yet" are indistinguishable from the Bitcoin side, and running
 anyway would flag every historical binding.
 
+Detection also runs on its own, every `sweep.misspend_check_interval_secs`. The sweep
+is daily because re-observing costs a Bitcoin request per binding; deciding which
+already-observed spends have gone unanswered costs a database read. Tying the second
+to the first meant a spend observed inside its grace period — by the sweep, the
+refresh queue or an address lookup — was not flagged until the following day's sweep.
+Three details keep the frequent pass cheap and quiet:
+
+- **It pages through the whole pending set.** A misspent binding never leaves it —
+  no CKB transaction will ever consume the cell — so the set grows for the life of
+  the index, and a capped read would eventually stop reaching new entries.
+- **A confirmed spender's commitment is read from `btc_txs`.** Only spends past the
+  grace period are examined, and a transaction that deep does not change. Open
+  findings are re-examined on every pass without a request.
+- **A finding is announced once.** `record_anomaly` reports whether the finding was
+  already open; re-flagging one refreshes `last_seen_at` and logs nothing.
+
 ## Verifier — commitments are a label, not a gate
 
 Discovery never depends on the commitment check. The indexer records what both chains
@@ -100,6 +116,11 @@ indexer that silently discarded on-chain state because its own commitment comput
 disagreed would be worse than one that reports the disagreement.
 
 Issuance is exempt — see [commitments.md](commitments.md).
+
+Three outcomes raise an anomaly: the commitments differ, the Bitcoin transaction
+cannot be found, or it exists and publishes no commitment at all. The last applies
+only to transitions that consumed RGB++ lock cells, since those are the ones the lock
+script would not have released without one.
 
 ## Progress reporting
 

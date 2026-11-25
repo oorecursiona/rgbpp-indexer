@@ -62,7 +62,7 @@ transition:
 | `unchecked` | the Bitcoin side has not been observed yet |
 | `match` | the two chains agree |
 | `mismatch` | they disagree — recorded as a `commitment_mismatch` anomaly |
-| `missing` | the Bitcoin transaction exists but publishes no commitment |
+| `missing` | the Bitcoin transaction exists but publishes no commitment — recorded as a `missing_commitment` anomaly when the transition spent RGB++ cells |
 | `btc_unknown` | the data source cannot see the Bitcoin transaction |
 | `not_applicable` | issuance: see below |
 
@@ -70,6 +70,14 @@ transition:
 a Bitcoin UTXO that already existed. The transaction that created that UTXO knows
 nothing about RGB++ and commits to nothing, so comparing against it would manufacture
 a mismatch on every mint.
+
+**A BTC time unlock can be `missing` without being wrong.** The time lock checks
+confirmations, not a commitment. When such a transaction also creates RGB++ cells, the
+Bitcoin txid read from them belongs to a pre-existing UTXO — the same situation as
+issuance — so that case keeps the `missing` label and raises nothing. For a transfer
+or a leap to CKB the RGB++ lock itself demanded a commitment, so finding none means
+the data source returned a different transaction or the commitment is in a form
+`find_commitment` does not read. Either is worth a human.
 
 An indexer that silently discarded on-chain state because its own commitment
 computation disagreed would be worse than one that reports the disagreement — hence

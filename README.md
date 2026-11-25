@@ -99,6 +99,49 @@ in `rgbpp_anomalies` for a human. Detection is skipped while the CKB index is fa
 behind its target, because "no transition exists" and "not indexed yet" are
 indistinguishable from the Bitcoin side.
 
+The two halves run on different clocks. Re-observing costs a Bitcoin request per
+binding, so it stays daily; deciding which already-observed spends have gone
+unanswered is a database read, so that check also runs every
+`sweep.misspend_check_interval_secs` (10 minutes). Without it a spend the sweep saw
+at two confirmations would wait a full day to be flagged. The check walks every
+pending binding, a page at a time — a misspent binding never leaves that set, so it
+only grows — and reads a confirmed spender's commitment from the cache, so open
+findings cost nothing to re-examine.
+
+## Watching for anomalies
+
+A finding only helps if something is watching for it. Three ways in, all derived on
+read from `rgbpp_anomalies`:
+
+- `GET /v1/anomalies` — the findings themselves.
+- `GET /v1/anomalies/daily` — how many were first detected, and how many resolved,
+  per UTC day and kind.
+- `GET /metrics` — Prometheus text format: index progress, cell counts, and
+  `rgbpp_indexer_anomalies{kind,state}`. Every kind is reported, at zero when it has
+  no findings, so an alert has a series to watch from the first scrape.
+
+| Kind | Raised by | Meaning |
+|---|---|---|
+| `btc_spent_without_ckb` | misspend check | bound UTXO spent by a transaction that carries a commitment, but no CKB transition followed |
+| `no_commitment_in_spender` | misspend check | bound UTXO spent by a transaction with no commitment — a wallet that did not know what it held |
+| `commitment_mismatch` | verifier | the CKB transition and its Bitcoin transaction commit to different things |
+| `missing_commitment` | verifier | a transition that spent RGB++ cells names a Bitcoin transaction that publishes no commitment |
+| `unknown_btc_tx` | verifier | a transition names a Bitcoin transaction the data source cannot find |
+
+Misspend findings close themselves if the CKB transition turns up late. Verifier
+findings do not: a transition is verified once.
+
+Two alerts cover most of it — a finding is open, and the sweep has stopped running:
+
+```
+sum(rgbpp_indexer_anomalies{state="open"}) > 0
+time() - rgbpp_indexer_last_sweep_completed_timestamp_seconds > 2 * 86400
+```
+
+Transitions labelled `missing` before `missing_commitment` existed are not revisited
+by the verifier; `scripts/backfill-missing-commitment-anomalies.sql` raises findings
+for them.
+
 ## Swapping the Bitcoin data source
 
 Everything the indexer needs from Bitcoin is
@@ -266,6 +309,7 @@ The knobs that matter most:
 | `btc.max_concurrency` | 8 | Concurrent Bitcoin requests. |
 | `verify.interval_secs` | 30 | Seconds between commitment-verification passes. |
 | `sweep.misspend_grace_confirmations` | 6 | Bitcoin confirmations before flagging a spend as unmatched. |
+| `sweep.misspend_check_interval_secs` | 600 | How often to check already-observed spends between sweeps; `0` leaves it to the daily sweep. |
 | `verify.commitments` | true | Cross-check commitments; costs Bitcoin requests. |
 
 ## API
@@ -289,6 +333,8 @@ The knobs that matter most:
 | `POST /v1/rgbpp/transitions:batch` | `{"ckb_tx_hashes": [...]}` → `transitions[i]` or `null` |
 | `POST /v1/rgbpp/refresh` | `{"outpoints": ["txid:vout"], "synchronous": true}` |
 | `GET /v1/anomalies` | `?kind=`, `?include_resolved=true` |
+| `GET /v1/anomalies/daily` | detected and resolved per UTC day and kind; `?days=` (default 30) |
+| `GET /metrics` | Prometheus text format; not in the OpenAPI spec |
 
 `/v1/rgbpp/assets` deliberately carries no `symbol` and no `decimals`. An asset's
 identity here is its type script hash; the cells that publish token metadata live
@@ -335,6 +381,7 @@ migrations/       schema
 ```bash
 cargo test                                     # unit + commitment vectors
 TEST_DATABASE_URL=postgres://rgbpp:rgbpp@localhost:5432/rgbpp cargo test -p rgbpp-store
+TEST_DATABASE_URL=postgres://rgbpp:rgbpp@localhost:5432/rgbpp cargo test -p rgbpp-indexer
 ```
 
 `docs/openapi.json` is generated from the handler annotations and checked by
@@ -348,6 +395,10 @@ UPDATE_OPENAPI=1 cargo test -p rgbpp-api committed_spec
 The store writes runtime SQL so that building never needs a database, which means the
 queries are only validated by the schema tests. Each gets its own PostgreSQL schema,
 so they run in parallel; without `TEST_DATABASE_URL` they skip.
+
+`crates/indexer/tests/anomaly_detection.rs` runs the misspend check and the verifier
+end to end against the same database and a scripted Bitcoin data source, and skips
+the same way.
 
 `crates/indexer/tests/commitment_vectors.rs` pins commitment computation to two real
 CKB testnet transactions and the commitments their Bitcoin counterparts actually

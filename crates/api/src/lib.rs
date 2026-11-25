@@ -12,6 +12,7 @@ pub mod dto;
 pub mod error;
 pub mod extract;
 pub mod handlers;
+pub mod metrics;
 
 use std::net::SocketAddr;
 
@@ -87,7 +88,8 @@ fn documented_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(handlers::recent_transitions))
         .routes(routes!(handlers::transition_by_ckb_tx))
         .routes(routes!(handlers::refresh_outpoints))
-        .routes(routes!(handlers::anomalies));
+        .routes(routes!(handlers::anomalies))
+        .routes(routes!(handlers::anomalies_daily));
     require_every_response_field(router.get_openapi_mut());
     router
 }
@@ -167,6 +169,7 @@ pub fn router(state: AppState) -> Router {
                 async move { ([(header::CONTENT_TYPE, "application/json")], spec) }
             }),
         )
+        .route("/metrics", get(metrics::metrics))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -220,7 +223,7 @@ mod tests {
     fn every_operation_is_documented() {
         let spec = serde_json::to_value(openapi()).unwrap();
         let paths = spec["paths"].as_object().unwrap();
-        assert_eq!(paths.len(), 17);
+        assert_eq!(paths.len(), 18);
 
         for (path, item) in paths {
             for (method, op) in item.as_object().unwrap() {

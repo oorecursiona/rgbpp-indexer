@@ -336,6 +336,22 @@ pub struct AnomalyRow {
     pub resolved_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Clone, Debug, FromRow)]
+pub struct AnomalyKindCount {
+    pub kind: String,
+    pub open: i64,
+    pub resolved: i64,
+}
+
+#[derive(Clone, Debug, FromRow)]
+pub struct AnomalyDailyRow {
+    /// UTC calendar day, `YYYY-MM-DD`.
+    pub day: String,
+    pub kind: String,
+    pub detected: i64,
+    pub resolved: i64,
+}
+
 /// One asset's total across a set of cells, computed on read.
 #[derive(Clone, Debug, FromRow)]
 pub struct AssetBalanceRow {

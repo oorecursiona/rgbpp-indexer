@@ -392,10 +392,21 @@ pub struct SweepConfig {
     /// the indexed range is meaningful.
     #[serde(default = "default_sync_requirement")]
     pub require_synced_within_blocks: u64,
+    /// How often to run misspend detection on its own, between sweeps. Zero leaves
+    /// it to the sweep alone.
+    ///
+    /// The check reads spends that have already been observed, so it costs the
+    /// database rather than the Bitcoin data source. Without it a spend observed
+    /// inside its grace period is not flagged until the next sweep, a day later.
+    #[serde(default = "default_misspend_check_interval")]
+    pub misspend_check_interval_secs: u64,
 }
 
 fn default_sync_requirement() -> u64 {
     1_000
+}
+fn default_misspend_check_interval() -> u64 {
+    600
 }
 
 fn default_sweep_interval_secs() -> u64 {
@@ -416,7 +427,15 @@ impl Default for SweepConfig {
             batch_size: default_sweep_batch(),
             misspend_grace_confirmations: default_misspend_grace(),
             require_synced_within_blocks: default_sync_requirement(),
+            misspend_check_interval_secs: default_misspend_check_interval(),
         }
+    }
+}
+
+impl SweepConfig {
+    pub fn misspend_check_interval(&self) -> Option<Duration> {
+        (self.misspend_check_interval_secs > 0)
+            .then(|| Duration::from_secs(self.misspend_check_interval_secs))
     }
 }
 
@@ -659,6 +678,10 @@ hash_type = "type"
         assert_eq!(config.ckb.reorg_lag, 24);
         assert_eq!(config.ckb.indexer_url(), "http://127.0.0.1:8114");
         assert!(config.sweep.enabled);
+        assert_eq!(
+            config.sweep.misspend_check_interval().map(|d| d.as_secs()),
+            Some(600)
+        );
         assert_eq!(config.verify.interval().as_secs(), 30);
     }
 

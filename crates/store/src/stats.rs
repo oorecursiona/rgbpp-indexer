@@ -240,6 +240,22 @@ impl Store {
         Ok(())
     }
 
+    /// When the most recent sweep to run to completion finished, and how many
+    /// bindings it flagged. A sweep still running, or one that failed, does not
+    /// count: this answers "when was everything last looked at".
+    pub async fn last_completed_sweep(
+        &self,
+    ) -> Result<Option<(chrono::DateTime<chrono::Utc>, i64)>> {
+        Ok(sqlx::query_as(
+            "SELECT finished_at, anomalies_found
+               FROM sweep_runs
+              WHERE status = 'completed' AND finished_at IS NOT NULL
+              ORDER BY finished_at DESC LIMIT 1",
+        )
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
     pub async fn last_sweep_run(
         &self,
     ) -> Result<

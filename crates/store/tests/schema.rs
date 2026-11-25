@@ -401,8 +401,8 @@ async fn anomaly_dedup_and_reopen() {
     };
     let key = rgbpp_store::anomalies::dedup_key(AnomalyKind::BtcSpentWithoutCkb, "abc:0");
 
-    for confirmations in [6, 7] {
-        store
+    for (confirmations, news) in [(6, true), (7, false)] {
+        let is_new = store
             .record_anomaly(
                 AnomalyKind::BtcSpentWithoutCkb,
                 &key,
@@ -414,6 +414,7 @@ async fn anomaly_dedup_and_reopen() {
             )
             .await
             .unwrap();
+        assert_eq!(is_new, news, "only the first detection is news");
     }
     let open = store.list_anomalies(None, false, 10).await.unwrap();
     assert_eq!(open.len(), 1, "the same finding is one row, not two");
@@ -432,8 +433,15 @@ async fn anomaly_dedup_and_reopen() {
         .is_empty());
     assert_eq!(store.list_anomalies(None, true, 10).await.unwrap().len(), 1);
 
+    // Resolved today: the daily series shows both halves of the finding's life.
+    let daily = store.anomaly_daily_counts(1).await.unwrap();
+    assert_eq!(daily.len(), 1);
+    assert_eq!(daily[0].day, Utc::now().format("%Y-%m-%d").to_string());
+    assert_eq!(daily[0].kind, "btc_spent_without_ckb");
+    assert_eq!((daily[0].detected, daily[0].resolved), (1, 1));
+
     // A finding that comes back reopens rather than staying silently closed.
-    store
+    let reopened = store
         .record_anomaly(
             AnomalyKind::BtcSpentWithoutCkb,
             &key,
@@ -445,9 +453,41 @@ async fn anomaly_dedup_and_reopen() {
         )
         .await
         .unwrap();
+    assert!(reopened, "coming back after being resolved is news again");
     assert_eq!(
         store.list_anomalies(None, false, 10).await.unwrap().len(),
         1
+    );
+
+    // Reopening clears `resolved_at`, so the finding counts once, as detected.
+    let daily = store.anomaly_daily_counts(30).await.unwrap();
+    assert_eq!((daily[0].detected, daily[0].resolved), (1, 0));
+
+    store
+        .record_anomaly(
+            AnomalyKind::MissingCommitment,
+            &rgbpp_store::anomalies::dedup_key(AnomalyKind::MissingCommitment, "cafe"),
+            Some(&txid(2)),
+            None,
+            Some(&hash(7)),
+            None,
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    let by_kind: Vec<(String, i64, i64)> = store
+        .anomaly_counts_by_kind()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.kind, c.open, c.resolved))
+        .collect();
+    assert_eq!(
+        by_kind,
+        vec![
+            ("btc_spent_without_ckb".to_string(), 1, 0),
+            ("missing_commitment".to_string(), 1, 0),
+        ]
     );
 
     // Resolving by outpoint is what happens when the CKB transition finally lands.
@@ -522,7 +562,10 @@ async fn work_lists_derived() {
         )
         .await
         .unwrap();
-    let pending = store.pending_ckb_outpoints(10).await.unwrap();
+    let pending = store
+        .pending_ckb_outpoints_after(None, 0, 10)
+        .await
+        .unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].vout, 1);
     assert_eq!(
@@ -536,6 +579,113 @@ async fn work_lists_derived() {
     let counts = store.counts().await.unwrap();
     assert_eq!(counts.pending_ckb_cells, 1);
     assert_eq!(counts.live_cells, 2);
+
+    // The pending list is paged by outpoint, and an outpoint carrying several cells
+    // is still one entry: the misspend check walks all of it, a page at a time.
+    let mut b = batch(101);
+    b.cells.push(rgbpp_cell(2, 0, 0x22, 1, 101));
+    b.cells.push(rgbpp_cell(2, 1, 0x33, 0, 101));
+    store.apply_batch(&b).await.unwrap();
+    store
+        .upsert_observation(
+            &txid(0x33),
+            0,
+            OutpointSpendStatus::SpentUnconfirmed {
+                spender: BtcTxid::from_display_bytes([0x98; 32]),
+            },
+            None,
+            "test",
+        )
+        .await
+        .unwrap();
+
+    let first = store.pending_ckb_outpoints_after(None, 0, 1).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!((first[0].txid.clone(), first[0].vout), (txid(0x22), 1));
+    let second = store
+        .pending_ckb_outpoints_after(Some(&first[0].txid), first[0].vout, 1)
+        .await
+        .unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!((second[0].txid.clone(), second[0].vout), (txid(0x33), 0));
+    assert!(store
+        .pending_ckb_outpoints_after(Some(&second[0].txid), second[0].vout, 1)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// The misspend check re-examines open findings on every pass, so it reads a
+/// spender's commitment from the cache — but only once the transaction is confirmed,
+/// since an unconfirmed one can still be replaced.
+#[tokio::test]
+async fn confirmed_tx_commitment_cache() {
+    let Some(store) = store_for("txcache").await else {
+        return;
+    };
+    let cached = |byte: u8| {
+        let store = store.clone();
+        async move {
+            store
+                .confirmed_btc_tx_commitment(&txid(byte))
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(cached(1).await, None, "never fetched");
+
+    store
+        .upsert_btc_tx(
+            &txid(1),
+            None,
+            None,
+            None,
+            Some(&[0xcc; 32]),
+            1,
+            2,
+            None,
+            "test",
+        )
+        .await
+        .unwrap();
+    assert_eq!(cached(1).await, None, "unconfirmed: ask the data source");
+
+    store
+        .upsert_btc_tx(
+            &txid(1),
+            Some(800_000),
+            Some(&hash(8)),
+            Some(Utc::now()),
+            Some(&[0xcc; 32]),
+            1,
+            2,
+            None,
+            "test",
+        )
+        .await
+        .unwrap();
+    assert_eq!(cached(1).await, Some(Some(vec![0xcc; 32])));
+
+    store
+        .upsert_btc_tx(
+            &txid(2),
+            Some(800_001),
+            Some(&hash(9)),
+            None,
+            None,
+            1,
+            1,
+            None,
+            "test",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cached(2).await,
+        Some(None),
+        "confirmed without a commitment is an answer, not a miss"
+    );
 }
 
 /// Ownership must come from the funding transaction, not from an address's live UTXO
@@ -1058,7 +1208,13 @@ async fn sweep_runs() {
     let Some(store) = store_for("sweeps").await else {
         return;
     };
+    assert!(store.last_completed_sweep().await.unwrap().is_none());
+
     let id = store.start_sweep_run().await.unwrap();
+    assert!(
+        store.last_completed_sweep().await.unwrap().is_none(),
+        "a sweep still running has not looked at everything yet"
+    );
     store.finish_sweep_run(id, 42, 3, 1, None).await.unwrap();
 
     let (run_id, _started, finished, checked, anomalies, status) =
@@ -1068,6 +1224,17 @@ async fn sweep_runs() {
     assert_eq!(checked, 42);
     assert_eq!(anomalies, 1);
     assert_eq!(status, "completed");
+
+    // Neither a failed sweep nor one in progress moves "last completed".
+    let failed = store.start_sweep_run().await.unwrap();
+    store
+        .finish_sweep_run(failed, 7, 0, 0, Some("boom"))
+        .await
+        .unwrap();
+    store.start_sweep_run().await.unwrap();
+    let (completed_at, flagged) = store.last_completed_sweep().await.unwrap().unwrap();
+    assert_eq!(Some(completed_at), finished);
+    assert_eq!(flagged, 1);
 }
 
 #[tokio::test]

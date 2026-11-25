@@ -131,6 +131,13 @@ impl Engine {
             ));
         }
 
+        if self.config.sweep.enabled && self.config.sweep.misspend_check_interval().is_some() {
+            enabled.push("misspend-check");
+            handles.push(tokio::spawn(
+                self.sweeper().run_misspend_checks(shutdown.subscribe()),
+            ));
+        }
+
         if self.config.verify.commitments {
             enabled.push("verifier");
             handles.push(tokio::spawn(

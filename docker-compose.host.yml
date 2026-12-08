@@ -1,0 +1,39 @@
+# Host networking for the indexer. Linux only.
+#
+# For a server where the Bitcoin data source listens on the host's loopback — a
+# self-hosted Blockbook or electrs on 127.0.0.1. A container on the default bridge
+# network cannot reach that: its own 127.0.0.1 is the container, and on Linux
+# `host.docker.internal` does not resolve, nor would it reach a service bound to
+# loopback if it did. With host networking the indexer shares the host's network
+# stack, so `BTC_BASE_URL=http://127.0.0.1:19129` means what it says.
+#
+# Layered over the base file by listing both in `.env`, which the wrapper script and
+# plain `docker compose` both pick up:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.host.yml
+#
+# What changes:
+#
+# - The API listens on the host directly, on 127.0.0.1:${API_PORT}. Put a reverse
+#   proxy in front to serve it publicly, or change API_BIND below.
+# - Postgres is reached through its published port instead of the compose network,
+#   so POSTGRES_PORT must be free on the host. Set POSTGRES_BIND=127.0.0.1 in `.env`
+#   to keep that port off the public interface.
+#
+# Needs Compose 2.18 or newer, for `!reset`.
+
+services:
+  indexer:
+    network_mode: host
+    # Publishing ports means nothing without a network namespace of its own.
+    ports: !reset []
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-rgbpp}:${POSTGRES_PASSWORD:-rgbpp}@127.0.0.1:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-rgbpp}
+      API_BIND: 127.0.0.1:${API_PORT:-8080}
+    # The image's own check assumes port 8080.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${API_PORT:-8080}/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3

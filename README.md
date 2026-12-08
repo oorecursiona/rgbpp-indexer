@@ -274,6 +274,25 @@ Destructive commands prompt first; pass `-y` or set `FORCE=1` to skip.
 Settings come from `.env` (see [`.env.example`](.env.example)); the config file is
 mounted read-only, so changing it is an edit plus `restart`, not a rebuild.
 
+**Bitcoin data source on the server's own loopback.** A self-hosted Blockbook or
+electrs usually listens on `127.0.0.1`, which a container on the default bridge
+network cannot reach: its `127.0.0.1` is the container itself, and on Linux
+`host.docker.internal` does not resolve. The symptom is a transport error on the
+first Bitcoin request, a few milliseconds after startup. Run the indexer on the host
+network instead (Linux only) by adding
+[`docker-compose.host.yml`](docker-compose.host.yml) in `.env`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.host.yml
+BTC_BASE_URL=http://127.0.0.1:19129
+POSTGRES_BIND=127.0.0.1
+```
+
+The API then listens on `127.0.0.1:${API_PORT}` of the host. `POSTGRES_BIND` is
+worth setting on any public server, with or without host networking: the Postgres
+port is otherwise published on every interface, and Docker's port publishing goes
+around host firewalls such as ufw.
+
 For host-side development:
 
 ```bash

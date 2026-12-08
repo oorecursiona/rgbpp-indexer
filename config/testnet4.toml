@@ -1,0 +1,208 @@
+# RGB++ indexer — CKB testnet / Bitcoin testnet4.
+#
+# This is a different deployment from `testnet.toml`, on the same CKB chain. An RGB++
+# lock proves Bitcoin transactions against one particular SPV instance, so each
+# Bitcoin network has its own pair of locks with their own code hashes. The two
+# deployments share nothing but the chain they live on.
+#
+# Three things follow from that:
+#
+# - **Use a separate database.** No table carries a network column, so pointing this
+#   at a database that already holds testnet3 data silently merges the two.
+# - **Environment overrides still win.** `BTC_BASE_URL`, `CKB_START_BLOCK` and the
+#   others in `.env.example` replace what is written here, and that file's defaults
+#   are testnet3's. A stale `BTC_BASE_URL` pairs these locks with the wrong Bitcoin
+#   chain. The indexer refuses to start in that case — it compares the data
+#   source's block 0 with testnet4's genesis block — because nothing downstream
+#   would: mempool.space answers an outspend query for a transaction it has never
+#   seen with "not spent", so every binding would read as live and unspent.
+# - **The values below describe one specific deployment**, the one recorded in
+#   https://github.com/oorecursiona/rgbpp-testnet4-deployment (testnet4/README.md).
+#   They are not an official RGB++ deployment and are not in `rgbpp-sdk`'s table.
+#
+# ⚠ VERIFY THE SCRIPT SECTION BEFORE RUNNING.
+#
+# Deployed code hashes are a property of the deployment you intend to index, not of
+# this software. An indexer pointed at the wrong code hash starts cleanly, reports
+# healthy, and indexes nothing — so these values are configuration, never constants
+# baked into the binary.
+
+[general]
+# Not interchangeable with `testnet`, which means testnet3. Addresses look the same
+# on both, so address validation cannot tell them apart; what this label decides is
+# which genesis block the Bitcoin data source must have (`btc.verify_network`).
+network = "testnet4"
+
+[database]
+# Not the database a testnet3 indexer writes to — see the note at the top.
+url = "postgres://rgbpp:rgbpp@localhost:5432/rgbpp"
+max_connections = 16
+auto_migrate = true
+
+[ckb]
+rpc_url = "https://testnet.ckb.dev/rpc"
+# The rich indexer usually rides along with the node. Point this elsewhere if you
+# run `ckb-indexer` separately.
+# indexer_rpc_url = "https://testnet.ckb.dev/indexer"
+
+# First block where this deployment's RGB++ lock appears on chain, confirmed by
+# querying it (`get_transactions`, order "asc", limit 1). Scanning earlier is pure
+# waste; scanning later silently misses history. Re-derive after a redeployment.
+#
+# The locks were deployed in blocks 23_252_432 (BTC time lock) and 23_252_460 (RGB++
+# lock); the first RGB++ lock cell is in the block below, and the first BTC time lock
+# cell 140 blocks after it.
+start_block = 23_253_086
+
+# Stay this far behind the tip. Everything below the line is treated as settled,
+# which is what lets this version skip rollback entirely. The window it creates is
+# covered by the Bitcoin-driven on-demand path, not by indexing closer to the tip.
+reorg_lag = 24
+
+batch_blocks = 500
+page_limit = 200
+
+# Concurrent `get_transaction` fetches per scan round. The rich indexer matches
+# transactions without returning their bodies, so each match costs a second call;
+# these are issued concurrently and applied in order. Raise it against a node on the
+# same host — 16 roughly halved a dense range against a public endpoint, and a local
+# node has far more headroom.
+fetch_concurrency = 8
+poll_interval_secs = 5
+request_timeout_secs = 30
+
+# Retained for the future rollback design (docs/reorg.md), which needs sparse
+# ancestry to find a common ancestor. Nothing else reads these today.
+header_retention = 20_000
+
+[btc]
+# `esplora` covers mempool.space, blockstream/electrs and self-hosted electrs.
+# Switch to `blockbook` by changing these two lines and nothing else.
+source = "esplora"
+base_url = "https://mempool.space/testnet4/api"
+# A self-hosted Blockbook synced to testnet4, as in the deployment's own stack:
+# source = "blockbook"
+# base_url = "http://127.0.0.1:19129"
+
+# Refuse to start when the data source's block 0 is not the genesis block of
+# `general.network`. A source on the wrong Bitcoin network does not fail on its own —
+# it reports every bound UTXO as unspent — so leave this on unless the source cannot
+# serve block 0.
+verify_network = true
+
+request_timeout_secs = 20
+max_concurrency = 8
+min_request_interval_ms = 50
+# An observation younger than this is still authoritative, so redundant refresh-queue
+# entries are dropped instead of re-queried. Does not affect the daily sweep or a
+# synchronous API refresh.
+observation_ttl_secs = 60
+
+# Both are Type ID hashes, checked against the chain: each equals the hash of the
+# type script on output 0 of its deployment transaction, and both code cells are
+# live.
+#
+#   rgbpp_lock     0x0b22b592f5e873cb9084a682a1d86cb9fc2b48ecebb342dbe1077014c08c5ca4:0
+#   btc_time_lock  0x9a3f4c9f12579b433d2c1a821bf7a03512168a08860749b6b0717ea2a546026d:0
+#
+# The owner of those cells can upgrade the code without changing these hashes, and
+# can only change the hashes by redeploying — in which case this file and
+# `start_block` both need re-deriving.
+
+[protocol.rgbpp_lock]
+code_hash = "0x633d6d41e668c86960f85f50bcebbf59d08a281ced4ecf329e82ac6bda4d07ab"
+hash_type = "type"
+
+[protocol.btc_time_lock]
+code_hash = "0xa9899b3b247b0486e264e0b6a71714cd22eee237ea1d6f6276d102ddc993a6c6"
+hash_type = "type"
+
+# Type scripts the indexer can label. Unknown type scripts are still indexed — the
+# cell is stored with its raw type script and reported as `asset_kind = "unknown"` —
+# so this list only affects labelling and fungible-amount decoding. Getting it wrong
+# is therefore silent: cells index fine but balances come back empty.
+#
+# Asset scripts belong to the CKB chain, not to the RGB++ deployment, so these are the
+# same as in `testnet.toml`. Of the three, only xUDT has been seen under this
+# deployment's lock so far: the 100 most recent cells were all xUDT. Re-derive with:
+#
+#   curl -s -X POST $CKB_RPC_URL -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0",
+#     "id":1,"method":"get_cells","params":[{"script":{"code_hash":"<rgbpp_lock>",
+#     "hash_type":"type","args":"0x"},"script_type":"lock","script_search_mode":"prefix",
+#     "with_data":true},"desc","0x64"]}'
+#
+# then group the results by `output.type`. Cells whose data is exactly 16 bytes are
+# fungible (the u128 amount); molecule-shaped data containing `dob/0` is Spore.
+
+[[assets.xudt]]
+code_hash = "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb"
+hash_type = "type"
+
+# Spore and Spore Cluster, as observed on testnet3 RGB++ cells: their cell data
+# decodes as SporeData (content_type "dob/0", a cluster_id) and as a cluster
+# definition respectively. Not yet seen under this deployment's lock, but the scripts
+# are the chain's, so a DOB minted here will carry them. Without these two, every DOB
+# is indexed `asset_kind = "unknown"` and the asset counts on /status report zero.
+#
+# Note these apply at index time. Cells already written as `unknown` keep that
+# classification until they are reindexed.
+
+[[assets.spore]]
+code_hash = "0x685a60219309029d01310311dba953d67029170ca4848a4ff638e57002130a0d"
+hash_type = "data1"
+
+[[assets.spore_cluster]]
+code_hash = "0x0bbe768b519d8ea7b96d58f1182eb7e6ef96c541fbd9526975077ee09f049058"
+hash_type = "data1"
+
+# sUDT was not observed on testnet RGB++ cells. Add it here if you see
+# `asset_kind = "unknown"` on cells whose data starts with a little-endian u128.
+
+[reconcile]
+enabled = true
+max_outpoints_per_request = 200
+queue_interval_secs = 3
+queue_batch_size = 100
+max_attempts = 5
+
+# Resolve which Bitcoin address owns each binding, from the transaction that funded
+# it. Without this, address history covers only bindings the indexer happened to see
+# while they were still unspent -- which excludes everything already spent, and spent
+# bindings are what transaction history is made of.
+address_backfill = true
+address_backfill_interval_secs = 10
+address_backfill_batch = 50
+
+[sweep]
+enabled = true
+interval_secs = 86_400
+batch_size = 500
+misspend_grace_confirmations = 6
+# Misspend detection needs a meaningful CKB index: "no transition exists" and "not
+# indexed yet" are indistinguishable otherwise. Detection is skipped while the
+# scanner is further behind its target than this.
+require_synced_within_blocks = 1_000
+# Misspend detection also runs on its own between sweeps, over spends already
+# observed, so a finding is raised soon after its grace period runs out instead of
+# at the next sweep. It makes no Bitcoin requests for confirmed spends. 0 disables.
+misspend_check_interval_secs = 600
+
+[verify]
+# Cross-check the commitment computed from each CKB transaction against the one
+# published in its Bitcoin `OP_RETURN`. The encoding is pinned by regression tests
+# built from real on-chain transactions; a mismatch records an anomaly and never
+# drops an indexed fact. Set to false to stop the verifier making Bitcoin requests.
+commitments = true
+batch_size = 100
+interval_secs = 30
+
+[log]
+# One summary line per window while catching up, instead of one per scan round.
+progress_interval_secs = 15
+# Periodic operational one-liner: heights, counts, queue depth. 0 disables it.
+heartbeat_interval_secs = 300
+
+[api]
+bind = "0.0.0.0:8080"
+default_page_size = 100
+max_page_size = 1000

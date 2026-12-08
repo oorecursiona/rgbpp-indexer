@@ -1,3 +1,4 @@
+use rgbpp_types::bitcoin::{BtcBlockHash, BtcNetwork};
 use thiserror::Error;
 
 pub type Result<T, E = BtcError> = std::result::Result<T, E>;
@@ -27,6 +28,32 @@ pub enum BtcError {
 
     #[error("type error: {0}")]
     Types(#[from] rgbpp_types::Error),
+
+    /// The data source serves a different Bitcoin network from the one the
+    /// deployment is configured for. See [`crate::network`].
+    #[error(
+        "bitcoin data source is on the wrong network: configured for {expected}, \
+         but the source's block 0 is {actual}, {}",
+        describe_genesis(.actual)
+    )]
+    WrongNetwork {
+        expected: BtcNetwork,
+        actual: BtcBlockHash,
+    },
+
+    #[error(
+        "the {source_name} data source has no block at height 0, so the network it \
+         serves cannot be verified; check btc.base_url, or set btc.verify_network = \
+         false if this source cannot serve block 0"
+    )]
+    NetworkUnverifiable { source_name: &'static str },
+}
+
+fn describe_genesis(hash: &BtcBlockHash) -> String {
+    match BtcNetwork::from_genesis_hash(hash) {
+        Some(network) => format!("the genesis block of {network}, not of the configured network"),
+        None => "which is not a network this indexer knows".to_string(),
+    }
 }
 
 impl BtcError {

@@ -255,12 +255,20 @@ pub enum BtcSourceKind {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct BtcConfig {
     pub source: BtcSourceKind,
-    /// Network that Bitcoin addresses from callers are checked against.
+    /// The Bitcoin network this deployment is paired with: addresses from callers
+    /// are checked against it, and so is the data source itself.
     ///
     /// Defaults from `general.network`. Resolved while loading, so after that it is
     /// always set; read it through [`BtcConfig::network`].
     #[serde(default)]
     pub network: Option<BtcNetwork>,
+    /// Refuse a data source whose block 0 is not `network`'s genesis block.
+    ///
+    /// RGB++ locks are deployed per Bitcoin network, and a data source on the wrong
+    /// one does not fail: it answers every outspend query with "not spent". Turn
+    /// this off only for a source that cannot serve block 0.
+    #[serde(default = "default_true")]
+    pub verify_network: bool,
     /// Base URL including any API path prefix, e.g. `https://mempool.space/api`.
     pub base_url: String,
     #[serde(default = "default_request_timeout_secs")]
@@ -598,7 +606,7 @@ impl Config {
         self.btc.network = Some(BtcNetwork::from_label(label).ok_or_else(|| {
             Error::Config(format!(
                 "general.network = {label:?} names no Bitcoin network; set btc.network \
-                 to one of mainnet, testnet, signet or regtest"
+                 to one of mainnet, testnet, testnet4, signet or regtest"
             ))
         })?);
         Ok(())
@@ -800,6 +808,26 @@ hash_type = "type"
             Config::from_toml_str(&testnet).unwrap().btc.network(),
             BtcNetwork::Testnet
         );
+
+        // Not an alias of testnet: a separate chain with its own deployment.
+        let testnet4 = testnet.replace("\"testnet\"", "\"testnet4\"");
+        assert_eq!(
+            Config::from_toml_str(&testnet4).unwrap().btc.network(),
+            BtcNetwork::Testnet4
+        );
+    }
+
+    #[test]
+    fn the_network_check_is_on_unless_turned_off() {
+        assert!(Config::from_toml_str(MINIMAL).unwrap().btc.verify_network);
+
+        let off = MINIMAL.replace(
+            "source = \"esplora\"",
+            "source = \"esplora\"\nverify_network = false\nnetwork = \"testnet3\"",
+        );
+        let config = Config::from_toml_str(&off).unwrap();
+        assert!(!config.btc.verify_network);
+        assert_eq!(config.btc.network(), BtcNetwork::Testnet);
     }
 
     #[test]

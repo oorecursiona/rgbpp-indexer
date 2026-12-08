@@ -10,6 +10,8 @@
 # before pointing this at production.
 
 [general]
+# Bitcoin testnet3. Testnet4 is a different chain with its own RGB++ deployment:
+# see `testnet4.toml`. The data source is checked against this at startup.
 network = "testnet"
 
 [database]
@@ -56,6 +58,12 @@ source = "esplora"
 base_url = "https://mempool.space/testnet/api"
 # source = "blockbook"
 # base_url = "https://tbtc1.trezor.io"
+
+# Refuse to start when the data source's block 0 is not the genesis block of
+# `general.network`. A source on the wrong Bitcoin network does not fail on its own —
+# it reports every bound UTXO as unspent — so leave this on unless the source cannot
+# serve block 0.
+verify_network = true
 
 request_timeout_secs = 20
 max_concurrency = 8

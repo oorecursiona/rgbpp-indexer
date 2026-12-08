@@ -24,6 +24,14 @@ pub enum IndexerError {
         actual: String,
     },
 
+    /// The Bitcoin data source answered, and what it serves is not the network this
+    /// deployment is configured for.
+    #[error("bitcoin data source at {base_url} failed the network check: {reason}")]
+    BtcNetworkCheck {
+        base_url: String,
+        reason: rgbpp_btc::BtcError,
+    },
+
     #[error("inconsistent chain data: {0}")]
     Inconsistent(String),
 }

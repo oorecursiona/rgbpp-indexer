@@ -170,12 +170,21 @@ impl<'de> Deserialize<'de> for BtcBlockHash {
     }
 }
 
-/// Which Bitcoin network addresses are checked against.
+/// Which Bitcoin network a deployment is paired with.
+///
+/// Addresses from callers are checked against it, and so is the data source: its
+/// block 0 must be this network's genesis block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BtcNetwork {
     Mainnet,
+    /// Testnet3. Keeps the bare name because that is what existing configuration
+    /// calls it.
+    #[serde(alias = "testnet3")]
     Testnet,
+    /// A separate chain from testnet3, with its own RGB++ deployment. Its addresses
+    /// look the same; its genesis block does not.
+    Testnet4,
     Signet,
     Regtest,
 }
@@ -185,7 +194,8 @@ impl BtcNetwork {
     pub fn from_label(label: &str) -> Option<Self> {
         match label.to_ascii_lowercase().as_str() {
             "mainnet" | "main" | "bitcoin" => Some(BtcNetwork::Mainnet),
-            "testnet" | "testnet3" | "testnet4" => Some(BtcNetwork::Testnet),
+            "testnet" | "testnet3" => Some(BtcNetwork::Testnet),
+            "testnet4" => Some(BtcNetwork::Testnet4),
             "signet" => Some(BtcNetwork::Signet),
             "regtest" => Some(BtcNetwork::Regtest),
             _ => None,
@@ -196,19 +206,71 @@ impl BtcNetwork {
         match self {
             BtcNetwork::Mainnet => "mainnet",
             BtcNetwork::Testnet => "testnet",
+            BtcNetwork::Testnet4 => "testnet4",
             BtcNetwork::Signet => "signet",
             BtcNetwork::Regtest => "regtest",
         }
     }
 
-    /// Testnet and signet share address formats, so an address alone cannot tell
-    /// them apart; both accept the other's addresses.
+    /// Hash of the network's block 0, in the byte order explorers print.
+    ///
+    /// This is what tells the networks apart when nothing else does: testnet3 and
+    /// testnet4 share address formats, magic-free REST APIs and plausible block
+    /// heights, but not a genesis block.
+    ///
+    /// Custom signets are the exception. BIP-325 gives every signet the same
+    /// genesis block, so this cannot tell one signet from another.
+    pub fn genesis_hash(self) -> BtcBlockHash {
+        let hex = match self {
+            BtcNetwork::Mainnet => {
+                "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"
+            }
+            BtcNetwork::Testnet => {
+                "000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943"
+            }
+            BtcNetwork::Testnet4 => {
+                "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043"
+            }
+            BtcNetwork::Signet => {
+                "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6"
+            }
+            BtcNetwork::Regtest => {
+                "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
+            }
+        };
+        BtcBlockHash::from_hex(hex).expect("genesis hashes are 32-byte hex literals")
+    }
+
+    /// The network whose genesis block this is, for naming the chain a
+    /// misconfigured data source is actually on.
+    pub fn from_genesis_hash(hash: &BtcBlockHash) -> Option<Self> {
+        BtcNetwork::ALL
+            .into_iter()
+            .find(|network| network.genesis_hash() == *hash)
+    }
+
+    pub const ALL: [BtcNetwork; 5] = [
+        BtcNetwork::Mainnet,
+        BtcNetwork::Testnet,
+        BtcNetwork::Testnet4,
+        BtcNetwork::Signet,
+        BtcNetwork::Regtest,
+    ];
+
+    /// Both testnets and signet share address formats, so an address alone cannot
+    /// tell them apart; each accepts the others' addresses.
     fn address_family(self) -> AddressFamily {
         match self {
             BtcNetwork::Mainnet => AddressFamily::Main,
-            BtcNetwork::Testnet | BtcNetwork::Signet => AddressFamily::Test,
+            BtcNetwork::Testnet | BtcNetwork::Testnet4 | BtcNetwork::Signet => AddressFamily::Test,
             BtcNetwork::Regtest => AddressFamily::Regtest,
         }
+    }
+}
+
+impl fmt::Display for BtcNetwork {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -449,10 +511,43 @@ mod tests {
             assert_eq!(BtcNetwork::from_label("mainnet"), Some(BtcNetwork::Mainnet));
             assert_eq!(BtcNetwork::from_label("Testnet"), Some(BtcNetwork::Testnet));
             assert_eq!(
-                BtcNetwork::from_label("testnet4"),
+                BtcNetwork::from_label("testnet3"),
                 Some(BtcNetwork::Testnet)
             );
+            assert_eq!(
+                BtcNetwork::from_label("testnet4"),
+                Some(BtcNetwork::Testnet4)
+            );
             assert_eq!(BtcNetwork::from_label("prod"), None);
+            for network in BtcNetwork::ALL {
+                assert_eq!(BtcNetwork::from_label(network.as_str()), Some(network));
+            }
+        }
+
+        #[test]
+        fn every_network_has_its_own_genesis_block() {
+            for network in BtcNetwork::ALL {
+                assert_eq!(
+                    BtcNetwork::from_genesis_hash(&network.genesis_hash()),
+                    Some(network)
+                );
+            }
+            // The pair this exists for: same addresses, different chains.
+            assert_ne!(
+                BtcNetwork::Testnet.genesis_hash(),
+                BtcNetwork::Testnet4.genesis_hash()
+            );
+            assert_eq!(
+                BtcNetwork::from_genesis_hash(&BtcBlockHash::default()),
+                None
+            );
+        }
+
+        #[test]
+        fn testnet4_takes_testnet_addresses() {
+            let address = "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7";
+            assert!(validate_address(address, BtcNetwork::Testnet4).is_ok());
+            assert!(validate_address(address, BtcNetwork::Mainnet).is_err());
         }
     }
 }

@@ -6,10 +6,12 @@
 pub mod blockbook;
 pub mod error;
 pub mod esplora;
+pub mod network;
 pub mod source;
 pub mod throttle;
 
 pub use error::{BtcError, Result};
+pub use network::NetworkGuard;
 pub use source::{
     observe_many, BtcBlockRef, BtcDataSource, BtcTip, BtcTxInfo, BtcTxOutput, BtcUtxo,
     OutpointObservation,

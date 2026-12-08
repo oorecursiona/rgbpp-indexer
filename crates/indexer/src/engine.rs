@@ -5,15 +5,15 @@
 
 use std::sync::Arc;
 
-use rgbpp_btc::BtcDataSource;
+use rgbpp_btc::{BtcDataSource, NetworkGuard};
 use rgbpp_ckb::CkbClient;
 use rgbpp_store::Store;
 use rgbpp_types::config::Config;
 use tokio::task::JoinHandle;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::address_backfill::AddressBackfill;
-use crate::error::Result;
+use crate::error::{IndexerError, Result};
 use crate::heartbeat::Heartbeat;
 use crate::reconcile::Reconciler;
 use crate::scanner::CkbScanner;
@@ -49,6 +49,7 @@ impl Engine {
             config.ckb.page_limit,
         )?);
         let btc = rgbpp_btc::build_source(&config.btc)?;
+        let btc = check_btc_network(btc, &config.btc).await?;
 
         // Everything needed to answer "why is this indexing nothing", on one line.
         info!(
@@ -191,6 +192,55 @@ impl Engine {
             self.config.clone(),
         )
     }
+}
+
+/// Make sure the Bitcoin data source serves the network the deployment names.
+///
+/// RGB++ locks are deployed per Bitcoin network, and a source on the wrong one does
+/// not fail — it reports every bound UTXO as unspent — so this is the only place the
+/// mistake can be caught before it is written into the index.
+///
+/// A source that answers with the wrong chain stops startup. One that cannot be
+/// reached does not: CKB indexing needs nothing from Bitcoin, and the returned
+/// source repeats the check before the first answer it gives, so an outage at
+/// startup delays the verdict without letting unverified data through.
+async fn check_btc_network(
+    source: Arc<dyn BtcDataSource>,
+    config: &rgbpp_types::config::BtcConfig,
+) -> Result<Arc<dyn BtcDataSource>> {
+    let network = config.network();
+    if !config.verify_network {
+        warn!(
+            %network,
+            btc = %config.base_url,
+            "btc.verify_network is off: nothing checks that the bitcoin data source \
+             is on this network"
+        );
+        return Ok(source);
+    }
+
+    let guard = Arc::new(NetworkGuard::new(source, network));
+    match guard.verify().await {
+        Ok(()) => info!(
+            %network,
+            genesis = %network.genesis_hash(),
+            "bitcoin data source is on the configured network"
+        ),
+        Err(e) if e.is_transient() => warn!(
+            %network,
+            btc = %config.base_url,
+            error = %e,
+            "cannot reach the bitcoin data source to check its network; it will be \
+             checked before its first answer is used"
+        ),
+        Err(e) => {
+            return Err(IndexerError::BtcNetworkCheck {
+                base_url: config.base_url.clone(),
+                reason: e,
+            })
+        }
+    }
+    Ok(guard)
 }
 
 /// Wait for every worker to finish after shutdown is signalled.

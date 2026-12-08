@@ -288,6 +288,33 @@ wrong code hash starts cleanly, reports healthy, and indexes nothing. The values
 `config/mainnet.toml` and `config/testnet.toml` are a starting point to cross-check
 against the RGB++ deployment your application stack uses.
 
+`config/testnet4.toml` is CKB testnet paired with Bitcoin **testnet4**. That is a
+separate deployment from `testnet.toml`'s on the same CKB chain — an RGB++ lock is
+bound to one Bitcoin network's SPV instance — so it has its own lock code hashes,
+its own start block and its own Bitcoin data source, and needs its own database.
+Environment overrides apply to it like any other config: unset `BTC_BASE_URL` and
+`CKB_START_BLOCK` if a `.env` written for testnet3 is still in place.
+
+The Bitcoin half of that pairing is checked at startup. `general.network` names the
+Bitcoin network — `mainnet`, `testnet` (testnet3), `testnet4`, `signet` or `regtest`
+— and the indexer compares the data source's block 0 with that network's genesis
+block before using anything the source says:
+
+```text
+Error: bitcoin data source at https://mempool.space/testnet/api failed the network
+check: bitcoin data source is on the wrong network: configured for testnet4, but the
+source's block 0 is 000000000933ea01…, the genesis block of testnet, not of the
+configured network
+```
+
+Without it the mistake is silent: an Esplora on the wrong chain answers "not spent"
+for outpoints it has never seen, and every binding reads as live. A source that is
+unreachable at startup does not block it — CKB indexing needs nothing from Bitcoin —
+but it is checked before its first answer is used. Custom signets share signet's
+genesis block (BIP-325), so they pass as `signet` and are not told apart.
+`btc.verify_network = false` turns the check off, for a source that cannot serve
+block 0.
+
 ### Commands
 
 ```bash
@@ -341,6 +368,7 @@ The knobs that matter most:
 | `ckb.fetch_concurrency` | 8 | Concurrent `get_transaction` per round. The rich indexer matches transactions without their bodies, so each match costs a second call; raising this is the main lever on catch-up speed. |
 | `log.progress_interval_secs` | 15 | How often to summarise sync progress. |
 | `log.heartbeat_interval_secs` | 300 | Operational one-liner cadence; `0` disables. |
+| `btc.verify_network` | true | Refuse a Bitcoin data source whose block 0 is not `general.network`'s genesis block. |
 | `btc.observation_ttl_secs` | 60 | Below this age an observation is reused instead of re-queried. |
 | `btc.min_request_interval_ms` | 50 | Politeness for public endpoints. **Set to 0 when self-hosting** — it is a global ceiling, so 50ms caps you at 20 req/s no matter what `max_concurrency` says. |
 | `btc.max_concurrency` | 8 | Concurrent Bitcoin requests. |
